@@ -53,6 +53,8 @@ public class AbstractSVM {
     // Feature normalization for scale-invariant training
     /** One-vs-rest sub-models; non-null only for multi-class (or non 0/1, -1/1) labels. */
     private AbstractSVM[] ovr;
+    /** Lets the one-vs-rest models share one kernel matrix: it depends on the rows, not the labels. */
+    private static final ThreadLocal<double[][][]> SHARED_KERNEL = new ThreadLocal<>();
     private double[] classLabels;
 
     private double[] featureMeans;
@@ -101,9 +103,14 @@ public class AbstractSVM {
             this.method = method.toLowerCase();
             this.kernel = kernel.toLowerCase();
             this.ovr = new AbstractSVM[classLabels.length];
-            for (int k = 0; k < ovr.length; k++) {
-                ovr[k] = new AbstractSVM(dataset, oneVsRest(labels, classLabels[k]), C, learningRate, epochs,
-                        kernel, method, gamma, degree, coef0);
+            SHARED_KERNEL.set(new double[1][][]);
+            try {
+                for (int k = 0; k < ovr.length; k++) {
+                    ovr[k] = new AbstractSVM(dataset, oneVsRest(labels, classLabels[k]), C, learningRate, epochs,
+                            kernel, method, gamma, degree, coef0);
+                }
+            } finally {
+                SHARED_KERNEL.remove();
             }
             return;
         }
@@ -290,38 +297,101 @@ public class AbstractSVM {
         }
     }
 
+    /**
+     * Dual coordinate descent for L2-regularised squared hinge loss (the LIBLINEAR method).
+     * Needs no learning rate; {@code epochs} is the maximum number of passes.
+     */
     public void computeLinearSVC() {
-        double eta = learningRate;
+        if (!sparse && numSamples > numFeatures) {
+            computeLinearSVCNewton();
+            return;
+        }
+        int[][] index = new int[numSamples][];
+        double[][] value = new double[numSamples][];
+        double[] diagonal = new double[numSamples];
+        double penalty = 0.5 / C;
+
+        for (int i = 0; i < numSamples; i++) {
+            if (sparse) {
+                Map<Integer, Double> row = sparseDataset.get(i);
+                index[i] = new int[row.size()];
+                value[i] = new double[row.size()];
+                int k = 0;
+                for (var e : row.entrySet()) {
+                    index[i][k] = e.getKey();
+                    value[i][k++] = e.getValue();
+                }
+            } else {
+                value[i] = dataset[i];
+            }
+            double norm = 1.0; // the bias acts as a constant feature
+            for (double v : value[i])
+                norm += v * v;
+            diagonal[i] = norm + penalty;
+        }
+
+        int[] order = new int[numSamples];
+        for (int i = 0; i < numSamples; i++)
+            order[i] = i;
+        Random random = new Random(42);
+        double[] dual = new double[numSamples];
+
+        // Samples far outside the margin with a zero multiplier are set aside (shrinking),
+        // then all are rechecked before stopping, so the answer is that of the full problem
+        int active = numSamples;
+        double threshold = Double.POSITIVE_INFINITY;
 
         for (int epoch = 0; epoch < epochs; epoch++) {
-            for (int i = 0; i < numSamples; i++) {
-                double y = labels[i];
-
-                double fx = bias;
-
+            for (int i = active - 1; i > 0; i--) {
+                int j = random.nextInt(i + 1);
+                int swap = order[i];
+                order[i] = order[j];
+                order[j] = swap;
+            }
+            double worst = 0.0;
+            double highest = 0.0;
+            for (int s = 0; s < active; s++) {
+                int i = order[s];
+                double score = bias;
                 if (sparse) {
-                    Map<Integer, Double> x = sparseDataset.get(i);
-                    for (var entry : x.entrySet()) {
-                        fx += weights[entry.getKey()] * entry.getValue();
-                    }
-                    double multiplier = (y * fx < 1) ? C * y : 0;
-                    for (var entry : x.entrySet()) {
-                        int idx = entry.getKey();
-                        double val = entry.getValue();
-                        weights[idx] = weights[idx] - eta * (weights[idx] - multiplier * val);
-                    }
+                    for (int k = 0; k < index[i].length; k++)
+                        score += weights[index[i][k]] * value[i][k];
                 } else {
-                    double[] x = dataset[i];
-                    for (int j = 0; j < numFeatures; j++) {
-                        fx += weights[j] * x[j];
-                    }
-                    double multiplier = (y * fx < 1) ? C * y : 0;
-                    for (int j = 0; j < numFeatures; j++) {
-                        weights[j] = weights[j] - eta * (weights[j] - multiplier * x[j]);
-                    }
+                    score += dotProduct(value[i], weights);
                 }
-
-                bias += (y * fx < 1) ? eta * C * y : 0;
+                double gradient = labels[i] * score - 1 + penalty * dual[i];
+                if (dual[i] == 0 && gradient > threshold) {
+                    order[s] = order[--active];
+                    order[active] = i;
+                    s--;
+                    continue;
+                }
+                double violation = dual[i] == 0 ? Math.min(gradient, 0) : gradient;
+                if (violation == 0) {
+                    highest = Math.max(highest, gradient);
+                    continue;
+                }
+                worst = Math.max(worst, Math.abs(violation));
+                double next = Math.max(dual[i] - gradient / diagonal[i], 0);
+                double step = (next - dual[i]) * labels[i];
+                dual[i] = next;
+                if (sparse) {
+                    for (int k = 0; k < index[i].length; k++)
+                        weights[index[i][k]] += step * value[i][k];
+                } else {
+                    double[] row = value[i];
+                    for (int k = 0; k < row.length; k++)
+                        weights[k] += step * row[k];
+                }
+                bias += step;
+            }
+            if (worst < 1e-2) {
+                if (active == numSamples)
+                    break;
+                active = numSamples;
+                threshold = Double.POSITIVE_INFINITY;
+            } else {
+                threshold = highest > 0 ? highest : Double.POSITIVE_INFINITY;
             }
         }
     }
@@ -334,59 +404,80 @@ public class AbstractSVM {
                 "Use LinearSVC (method='linearsvc') for larger datasets."
             );
         }
-        double[][] K = new double[numSamples][numSamples];
-        for (int i = 0; i < numSamples; i++) {
-            double[] xi = getX(i);
-            for (int j = i; j < numSamples; j++) {
-                double[] xj = getX(j);
-                double val = kernel(xi, xj);
-                K[i][j] = val;
-                K[j][i] = val;
-            }
-        }
-
-        // Dual coordinate ascent (SMO-like simplified loop)
-        Random random = new Random(42);
-        int quietPasses = 0;
-        for (int epoch = 0; epoch < epochs && quietPasses < 5 && numSamples > 1; epoch++) {
-            int changed = 0;
+        double[][][] shared = SHARED_KERNEL.get();
+        double[][] K = shared == null ? null : shared[0];
+        if (K == null) {
+            K = new double[numSamples][numSamples];
+            boolean rbf = "rbf".equalsIgnoreCase(kernel);
+            double[][] rows = new double[numSamples][];
+            double[] norms = new double[numSamples];
             for (int i = 0; i < numSamples; i++) {
-                double Ei = predictScoreDual(i, K) - labels[i];
-                double yi = labels[i];
-
-                if ((yi * Ei < -1e-3 && alpha[i] < C) || (yi * Ei > 1e-3 && alpha[i] > 0)) {
-                    int j = random.nextInt(numSamples - 1);
-                    if (j >= i)
-                        j++;
-                    double Ej = predictScoreDual(j, K) - labels[j];
-
-                    double kii = K[i][i];
-                    double kjj = K[j][j];
-                    double kij = K[i][j];
-                    double eta = kii + kjj - 2 * kij;
-                    if (eta <= 0)
-                        continue;
-
-                    double alphaIOld = alpha[i];
-                    double alphaJOld = alpha[j];
-
-                    // Box limits that keep both alphas in [0, C] and sum(alpha * y) unchanged
-                    boolean same = labels[i] == labels[j];
-                    double low = same ? Math.max(0, alphaIOld + alphaJOld - C) : Math.max(0, alphaJOld - alphaIOld);
-                    double high = same ? Math.min(C, alphaIOld + alphaJOld) : Math.min(C, C + alphaJOld - alphaIOld);
-
-                    double next = Math.max(low, Math.min(high, alphaJOld + labels[j] * (Ei - Ej) / eta));
-                    if (Math.abs(next - alphaJOld) < 1e-8)
-                        continue;
-                    alpha[j] = next;
-                    alpha[i] += labels[i] * labels[j] * (alphaJOld - alpha[j]);
-
-                    updateBias(i, j, Ei, Ej, labels[i], labels[j], kii, kjj, kij, alphaIOld, alphaJOld);
-                    changed++;
+                rows[i] = getX(i);
+                norms[i] = dotProduct(rows[i], rows[i]);
+            }
+            for (int i = 0; i < numSamples; i++) {
+                for (int j = i; j < numSamples; j++) {
+                    double val = rbf
+                            ? Math.exp(-gamma * Math.max(0, norms[i] + norms[j] - 2 * dotProduct(rows[i], rows[j])))
+                            : kernel(rows[i], rows[j]);
+                    K[i][j] = val;
+                    K[j][i] = val;
                 }
             }
-            quietPasses = changed == 0 ? quietPasses + 1 : 0;
+            if (shared != null)
+                shared[0] = K;
         }
+
+        // SMO that always updates the pair violating the optimality conditions the most
+        double[] gradient = new double[numSamples];
+        Arrays.fill(gradient, -1.0);
+        long limit = Math.max(100_000L, (long) epochs * numSamples);
+        double up = 0, low = 0;
+
+        for (long iteration = 0; iteration < limit; iteration++) {
+            int i = -1, j = -1;
+            up = Double.NEGATIVE_INFINITY;
+            low = Double.POSITIVE_INFINITY;
+            for (int t = 0; t < numSamples; t++) {
+                double v = -labels[t] * gradient[t];
+                if ((labels[t] > 0 ? alpha[t] < C : alpha[t] > 0) && v > up) {
+                    up = v;
+                    i = t;
+                }
+            }
+            if (i < 0)
+                break;
+            // Partner: the sample whose joint update lowers the objective the most
+            double best = 0;
+            for (int t = 0; t < numSamples; t++) {
+                if (labels[t] > 0 ? alpha[t] > 0 : alpha[t] < C) {
+                    double v = -labels[t] * gradient[t];
+                    low = Math.min(low, v);
+                    double gap = up - v;
+                    if (gap > 0) {
+                        double gain = gap * gap / Math.max(K[i][i] + K[t][t] - 2 * K[i][t], 1e-12);
+                        if (gain > best) {
+                            best = gain;
+                            j = t;
+                        }
+                    }
+                }
+            }
+            if (j < 0 || up - low < 1e-3)
+                break;
+            double violation = up + labels[j] * gradient[j];
+
+            double curvature = Math.max(K[i][i] + K[j][j] - 2 * K[i][j], 1e-12);
+            double step = violation / curvature;
+            step = Math.min(step, labels[i] > 0 ? C - alpha[i] : alpha[i]);
+            step = Math.min(step, labels[j] > 0 ? alpha[j] : C - alpha[j]);
+            alpha[i] += labels[i] * step;
+            alpha[j] -= labels[j] * step;
+            for (int t = 0; t < numSamples; t++) {
+                gradient[t] += labels[t] * step * (K[t][i] - K[t][j]);
+            }
+        }
+        bias = Double.isFinite(up) && Double.isFinite(low) ? (up + low) / 2 : 0;
 
         if ("linearkernel".equalsIgnoreCase(kernel) || "linear".equalsIgnoreCase(kernel)) {
             for (int i = 0; i < numSamples; i++) {
@@ -480,6 +571,147 @@ public class AbstractSVM {
         return Math.exp(-gamma * sum);
     }
 
+    /**
+     * Same objective as the dual solver, minimised over the weights directly by Newton steps.
+     * Cheaper when rows outnumber features. The last element of {@code v} is the bias.
+     */
+    private void computeLinearSVCNewton() {
+        int d = numFeatures + 1;
+        double[] v = new double[d];
+        double[] margin = new double[numSamples]; // y * score
+        double objective = C * numSamples; // at v = 0 every sample has loss 1
+        double first = -1;
+
+        for (int iteration = 0; iteration < Math.min(epochs, 100); iteration++) {
+            double[] gradient = v.clone();
+            int[] active = new int[numSamples];
+            int count = 0;
+            for (int i = 0; i < numSamples; i++) {
+                if (margin[i] < 1) {
+                    active[count++] = i;
+                    addScaled(gradient, dataset[i], -2 * C * labels[i] * (1 - margin[i]));
+                }
+            }
+            double norm = Math.sqrt(dotProduct(gradient, gradient));
+            if (first < 0)
+                first = norm;
+            if (norm <= 1e-3 * first)
+                break;
+
+            // Conjugate gradient solves (I + 2C X'X) p = -gradient without building the matrix
+            double[] p = new double[d];
+            double[] residual = new double[d];
+            for (int j = 0; j < d; j++)
+                residual[j] = -gradient[j];
+            double[] direction = residual.clone();
+            double rr = dotProduct(residual, residual);
+            for (int step = 0; step < d && Math.sqrt(rr) > 0.1 * norm; step++) {
+                double[] product = direction.clone();
+                for (int k = 0; k < count; k++) {
+                    double[] x = dataset[active[k]];
+                    addScaled(product, x, 2 * C * score(x, direction));
+                }
+                double alphaStep = rr / dotProduct(direction, product);
+                for (int j = 0; j < d; j++) {
+                    p[j] += alphaStep * direction[j];
+                    residual[j] -= alphaStep * product[j];
+                }
+                double next = dotProduct(residual, residual);
+                for (int j = 0; j < d; j++)
+                    direction[j] = residual[j] + next / rr * direction[j];
+                rr = next;
+            }
+
+            // Backtrack until the step really lowers the objective
+            double[] change = new double[numSamples];
+            for (int i = 0; i < numSamples; i++)
+                change[i] = labels[i] * score(dataset[i], p);
+            double slope = dotProduct(gradient, p);
+            double t = 1;
+            double value;
+            while (true) {
+                value = 0;
+                for (int j = 0; j < d; j++) {
+                    double w = v[j] + t * p[j];
+                    value += 0.5 * w * w;
+                }
+                for (int i = 0; i < numSamples; i++) {
+                    double loss = 1 - margin[i] - t * change[i];
+                    if (loss > 0)
+                        value += C * loss * loss;
+                }
+                if (value <= objective + 0.01 * t * slope || t < 1e-8)
+                    break;
+                t *= 0.5;
+            }
+            if (value >= objective)
+                break;
+            objective = value;
+            for (int j = 0; j < d; j++)
+                v[j] += t * p[j];
+            for (int i = 0; i < numSamples; i++)
+                margin[i] += t * change[i];
+        }
+        System.arraycopy(v, 0, weights, 0, numFeatures);
+        bias = v[numFeatures];
+    }
+
+    /** Score of a row under weights whose last element is the bias. */
+    private static double score(double[] row, double[] v) {
+        double s0 = v[row.length], s1 = 0, s2 = 0, s3 = 0;
+        int i = 0;
+        for (; i + 3 < row.length; i += 4) {
+            s0 += row[i] * v[i];
+            s1 += row[i + 1] * v[i + 1];
+            s2 += row[i + 2] * v[i + 2];
+            s3 += row[i + 3] * v[i + 3];
+        }
+        for (; i < row.length; i++)
+            s0 += row[i] * v[i];
+        return s0 + s1 + s2 + s3;
+    }
+
+    /** target += factor * (row, 1) */
+    private static void addScaled(double[] target, double[] row, double factor) {
+        for (int j = 0; j < row.length; j++)
+            target[j] += factor * row[j];
+        target[row.length] += factor;
+    }
+
+    /** One-vs-rest kernel models share their rows, so each similarity is computed once per query. */
+    private double[] sharedKernelScores(double[] row) {
+        AbstractSVM first = ovr[0];
+        double[] similarity = new double[first.numSamples];
+        boolean[] done = new boolean[first.numSamples];
+        boolean rbf = "rbf".equals(first.kernel);
+        double[] scores = new double[ovr.length];
+        for (int k = 0; k < ovr.length; k++) {
+            AbstractSVM model = ovr[k];
+            double sum = model.bias;
+            for (int i = 0; i < model.numSamples; i++) {
+                if (model.alpha[i] == 0)
+                    continue;
+                if (!done[i]) {
+                    double[] x = first.dataset[i];
+                    if (rbf) {
+                        double distance = 0;
+                        for (int j = 0; j < x.length; j++) {
+                            double diff = x[j] - row[j];
+                            distance += diff * diff;
+                        }
+                        similarity[i] = Math.exp(-first.gamma * distance);
+                    } else {
+                        similarity[i] = first.kernel(x, row);
+                    }
+                    done[i] = true;
+                }
+                sum += model.alpha[i] * model.labels[i] * similarity[i];
+            }
+            scores[k] = sum;
+        }
+        return scores;
+    }
+
     public double predictScore(double[] row) {
         if (ovr != null)
             throw new IllegalStateException("Multi-class model has one score per class; use probabilities()");
@@ -533,8 +765,9 @@ public class AbstractSVM {
         Map<Integer, Double> out = new HashMap<>();
         if (ovr == null)
             return binaryProbabilities(predictScore(row));
+        double[] shared = "svc".equals(method) ? sharedKernelScores(row) : null;
         for (int k = 0; k < ovr.length; k++)
-            out.put((int) classLabels[k], sigmoid(ovr[k].predictScore(row)));
+            out.put((int) classLabels[k], sigmoid(shared != null ? shared[k] : ovr[k].predictScore(row)));
         return normalize(out);
     }
 
@@ -629,23 +862,20 @@ public class AbstractSVM {
         return pred;
     }
 
-    private void updateBias(int i, int j, double Ei, double Ej, double yi, double yj,
-            double kii, double kjj, double kij,
-            double aiOld, double ajOld) {
 
-        double bi = bias - Ei
-                - yi * (alpha[i] - aiOld) * kii
-                - yj * (alpha[j] - ajOld) * kij;
 
-        double bj = bias - Ej
-                - yi * (alpha[i] - aiOld) * kij
-                - yj * (alpha[j] - ajOld) * kjj;
-
-        if (alpha[i] > 0 && alpha[i] < C)
-            bias = bi;
-        else if (alpha[j] > 0 && alpha[j] < C)
-            bias = bj;
-        else
-            bias = (bi + bj) / 2.0;
+    /** Four running sums let the processor work on four multiplications at once. */
+    private static double dotProduct(double[] a, double[] b) {
+        double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+        int n = a.length, i = 0;
+        for (; i + 3 < n; i += 4) {
+            s0 += a[i] * b[i];
+            s1 += a[i + 1] * b[i + 1];
+            s2 += a[i + 2] * b[i + 2];
+            s3 += a[i + 3] * b[i + 3];
+        }
+        for (; i < n; i++)
+            s0 += a[i] * b[i];
+        return s0 + s1 + s2 + s3;
     }
 }

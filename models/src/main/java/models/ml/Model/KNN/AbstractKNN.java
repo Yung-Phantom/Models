@@ -398,11 +398,20 @@ public class AbstractKNN {
     }
 
     private int majorityFromDistances(double[] distances, int k) {
-        Integer[] indices = new Integer[numSamples];
-        for (int i = 0; i < numSamples; i++) {
-            indices[i] = i;
+        // Keep only the k closest, in order; equal distances keep the lower index first
+        int size = Math.min(k, numSamples);
+        int[] indices = new int[Math.max(size, 0)];
+        int found = 0;
+        for (int i = 0; i < numSamples && size > 0; i++) {
+            if (found == size && Double.compare(distances[i], distances[indices[size - 1]]) >= 0)
+                continue;
+            int at = found < size ? found++ : size - 1;
+            while (at > 0 && Double.compare(distances[i], distances[indices[at - 1]]) < 0) {
+                indices[at] = indices[at - 1];
+                at--;
+            }
+            indices[at] = i;
         }
-        java.util.Arrays.sort(indices, (a, b) -> Double.compare(distances[a], distances[b]));
 
         Map<Integer, Integer> counts = new LinkedHashMap<>(); // nearest label first, so it wins ties
         for (int i = 0; i < Math.min(k, numSamples); i++) {

@@ -176,115 +176,179 @@ public class AbstractLogisticRegression {
         return 1.0 / (1.0 + Math.exp(-z));
     }
 
+    /** Solved as a two-class softmax with L-BFGS; {@code weights} is the difference of the two rows. */
     public void fitBinaryLogistic() {
-        weights = new double[numFeatures + 1];
-        double[] gradients = new double[weights.length];
-
-        for (int epoch = 0; epoch < epochs; epoch++) {
-
-            for (int j = 0; j < gradients.length; j++)
-                gradients[j] = 0.0;
-
-            for (int i = 0; i < numSamples; i++) {
-
-                double z;
-                if (sparse) {
-                    z = predictRowSparse(sparseDataset.get(i));
-                } else {
-                    z = predictRow(dataset[i]);
-                }
-                double p = sigmoid(z);
-
-                double error = p - trainingLabels[i];
-
-                gradients[0] += error;
-                if (!sparse) {
-                    for (int j = 0; j < numFeatures; j++)
-                        gradients[j + 1] += error * dataset[i][j];
-                } else {
-                    for (var e : sparseDataset.get(i).entrySet()) {
-                        int idx = e.getKey();
-                        if (idx >= 0 && idx < numFeatures) {
-                            gradients[idx + 1] += error * e.getValue();
-                        }
-                    }
-                }
-            }
-
-            // Apply L2 regularization: add lambda * w_j to gradient for non-bias weights
-            // Gradient is normalized by numSamples, so penalty is lambda * w_j / numSamples
-            for (int j = 0; j < weights.length; j++) {
-                double penalty = (j == 0) ? 0.0 : lambda * weights[j] / numSamples;
-                weights[j] -= learningRate * (gradients[j] / numSamples + penalty);
-            }
+        double penalty = lambda;
+        // The two softmax rows end up as -w/2 and +w/2, so doubling lambda gives the binary penalty
+        lambda = 2 * penalty;
+        try {
+            fitMultinomialLogistic();
+        } finally {
+            lambda = penalty;
         }
+        weights = new double[numFeatures + 1];
+        if (multiWeights.length > 1) {
+            for (int j = 0; j <= numFeatures; j++)
+                weights[j] = multiWeights[1][j] - multiWeights[0][j];
+        } else {
+            weights[0] = -30; // only class 0 was seen
+        }
+        multiWeights = null;
     }
 
+    /**
+     * L-BFGS on the softmax loss. {@code epochs} is the iteration limit and it stops early once
+     * converged; a line search picks each step, so {@code learningRate} is not used here.
+     */
     public void fitMultinomialLogistic() {
         int numClasses = 0;
-        for (double label : trainingLabels) {
+        for (double label : trainingLabels)
             numClasses = Math.max(numClasses, (int) label + 1);
+        int width = numFeatures + 1;
+
+        int[][] index = new int[numSamples][];
+        double[][] value = new double[numSamples][];
+        for (int i = 0; i < numSamples; i++) {
+            int n = 0;
+            if (sparse) {
+                Map<Integer, Double> row = sparseDataset.get(i);
+                index[i] = new int[row.size()];
+                value[i] = new double[row.size()];
+                for (var e : row.entrySet()) {
+                    index[i][n] = e.getKey();
+                    value[i][n++] = e.getValue();
+                }
+            } else {
+                index[i] = new int[numFeatures];
+                value[i] = dataset[i];
+                for (int j = 0; j < numFeatures; j++)
+                    index[i][j] = j;
+            }
         }
 
-        multiWeights = new double[numClasses][numFeatures + 1];
-        double[][] gradients = new double[numClasses][numFeatures + 1];
+        int size = numClasses * width;
+        int memory = 10;
+        double[] theta = new double[size];
+        double[] gradient = new double[size];
+        double loss = softmaxLoss(theta, gradient, index, value, numClasses);
+        double[][] steps = new double[memory][];
+        double[][] changes = new double[memory][];
+        double[] rho = new double[memory];
+        double[] a = new double[memory];
+        int stored = 0;
 
-        for (int epoch = 0; epoch < epochs; epoch++) {
+        for (int iteration = 0; iteration < epochs; iteration++) {
+            double largest = 0;
+            for (double g : gradient)
+                largest = Math.max(largest, Math.abs(g));
+            if (largest < 1e-4)
+                break;
 
-            for (int c = 0; c < numClasses; c++)
-                for (int j = 0; j <= numFeatures; j++)
-                    gradients[c][j] = 0.0;
-
-            for (int i = 0; i < numSamples; i++) {
-                int y = (int) trainingLabels[i];
-
-                double[] scores = new double[numClasses];
-
-                // ----- scores -----
-                for (int c = 0; c < numClasses; c++) {
-                    scores[c] = multiWeights[c][0];
-
-                    if (!sparse) {
-                        for (int j = 0; j < numFeatures; j++)
-                            scores[c] += multiWeights[c][j + 1] * dataset[i][j];
-                    } else {
-                        for (var e : sparseDataset.get(i).entrySet()) {
-                            int idx = e.getKey();
-                            if (idx >= 0 && idx < numFeatures)
-                                scores[c] += multiWeights[c][idx + 1] * e.getValue();
-                        }
-                    }
-                }
-
-                double[] probs = softmax(scores);
-
-                // ----- gradients -----
-                for (int c = 0; c < numClasses; c++) {
-                    double error = probs[c] - (c == y ? 1.0 : 0.0);
-                    gradients[c][0] += error;
-
-                    if (!sparse) {
-                        for (int j = 0; j < numFeatures; j++)
-                            gradients[c][j + 1] += error * dataset[i][j];
-                    } else {
-                        for (var e : sparseDataset.get(i).entrySet()) {
-                            int idx = e.getKey();
-                            if (idx >= 0 && idx < numFeatures)
-                                gradients[c][idx + 1] += error * e.getValue();
-                        }
-                    }
-                }
+            // Two-loop recursion: approximate Newton direction from recent gradient changes
+            double[] direction = gradient.clone();
+            int count = Math.min(stored, memory);
+            for (int k = 1; k <= count; k++) {
+                int slot = (stored - k) % memory;
+                a[slot] = rho[slot] * dot(steps[slot], direction);
+                for (int j = 0; j < size; j++)
+                    direction[j] -= a[slot] * changes[slot][j];
+            }
+            if (count > 0) {
+                int last = (stored - 1) % memory;
+                double scale = 1.0 / (rho[last] * dot(changes[last], changes[last]));
+                for (int j = 0; j < size; j++)
+                    direction[j] *= scale;
+            }
+            for (int k = count; k >= 1; k--) {
+                int slot = (stored - k) % memory;
+                double b = rho[slot] * dot(changes[slot], direction);
+                for (int j = 0; j < size; j++)
+                    direction[j] += (a[slot] - b) * steps[slot][j];
             }
 
-            // Apply L2 regularization: add lambda * w_cj to gradient for non-bias weights
-            // Gradient is normalized by numSamples, so penalty is lambda * w_cj / numSamples
+            double slope = dot(gradient, direction);
+            double step = count == 0 ? Math.min(1.0, 1.0 / Math.sqrt(dot(gradient, gradient))) : 1.0;
+            double[] next = new double[size];
+            double[] nextGradient = new double[size];
+            double nextLoss;
+            while (true) {
+                for (int j = 0; j < size; j++)
+                    next[j] = theta[j] - step * direction[j];
+                nextLoss = softmaxLoss(next, nextGradient, index, value, numClasses);
+                if (nextLoss <= loss - 1e-4 * step * slope || step < 1e-10)
+                    break;
+                step *= 0.5;
+            }
+            if (nextLoss >= loss)
+                break;
+
+            double[] moved = new double[size];
+            double[] changed = new double[size];
+            for (int j = 0; j < size; j++) {
+                moved[j] = next[j] - theta[j];
+                changed[j] = nextGradient[j] - gradient[j];
+            }
+            double curvature = dot(moved, changed);
+            if (curvature > 1e-12) {
+                int slot = stored % memory;
+                steps[slot] = moved;
+                changes[slot] = changed;
+                rho[slot] = 1.0 / curvature;
+                stored++;
+            }
+            theta = next;
+            gradient = nextGradient;
+            loss = nextLoss;
+        }
+
+        multiWeights = new double[numClasses][];
+        for (int c = 0; c < numClasses; c++)
+            multiWeights[c] = java.util.Arrays.copyOfRange(theta, c * width, (c + 1) * width);
+    }
+
+    /** Mean cross-entropy plus the L2 penalty (biases excluded); fills {@code gradient}. */
+    private double softmaxLoss(double[] theta, double[] gradient, int[][] index, double[][] value, int numClasses) {
+        int width = numFeatures + 1;
+        java.util.Arrays.fill(gradient, 0.0);
+        double[] scores = new double[numClasses];
+        double loss = 0;
+        for (int i = 0; i < numSamples; i++) {
+            double max = Double.NEGATIVE_INFINITY;
             for (int c = 0; c < numClasses; c++) {
-                for (int j = 0; j <= numFeatures; j++) {
-                    double penalty = (j == 0) ? 0.0 : lambda * multiWeights[c][j] / numSamples;
-                    multiWeights[c][j] -= learningRate * (gradients[c][j] / numSamples + penalty);
-                }
+                double score = theta[c * width];
+                for (int k = 0; k < index[i].length; k++)
+                    score += theta[c * width + index[i][k] + 1] * value[i][k];
+                scores[c] = score;
+                max = Math.max(max, score);
+            }
+            double sum = 0;
+            for (int c = 0; c < numClasses; c++)
+                sum += Math.exp(scores[c] - max);
+            int label = (int) trainingLabels[i];
+            loss += Math.log(sum) + max - scores[label];
+            for (int c = 0; c < numClasses; c++) {
+                double error = (Math.exp(scores[c] - max) / sum - (c == label ? 1 : 0)) / numSamples;
+                gradient[c * width] += error;
+                for (int k = 0; k < index[i].length; k++)
+                    gradient[c * width + index[i][k] + 1] += error * value[i][k];
             }
         }
+        loss /= numSamples;
+        for (int c = 0; c < numClasses; c++) {
+            for (int j = 1; j < width; j++) {
+                double w = theta[c * width + j];
+                loss += lambda * w * w / (2 * numSamples);
+                gradient[c * width + j] += lambda * w / numSamples;
+            }
+        }
+        return loss;
+    }
+
+    private static double dot(double[] x, double[] y) {
+        double sum = 0;
+        for (int i = 0; i < x.length; i++)
+            sum += x[i] * y[i];
+        return sum;
     }
 
     public void fitOrdinalLogistic() {
