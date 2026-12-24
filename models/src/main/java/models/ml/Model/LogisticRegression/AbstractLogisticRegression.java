@@ -141,7 +141,19 @@ public class AbstractLogisticRegression {
         fit();
     }
 
+    private void validateLabels() {
+        boolean binary = method.equals("binary") || method.equals("b");
+        for (double label : trainingLabels) {
+            if (label < 0 || label != Math.floor(label) || Double.isInfinite(label))
+                throw new IllegalArgumentException("Labels must be non-negative integers, got: " + label);
+            if (binary && label > 1)
+                throw new IllegalArgumentException(
+                        "Binary logistic regression needs labels 0/1, got: " + label + ". Use \"multinomial\".");
+        }
+    }
+
     private void fit() {
+        validateLabels();
         switch (method) {
             case "binary":
             case "b":
@@ -335,10 +347,15 @@ public class AbstractLogisticRegression {
     }
 
     public double[] softmax(double[] z) {
+        double max = Double.NEGATIVE_INFINITY;
+        for (double v : z) {
+            max = Math.max(max, v);
+        }
         double sum = 0.0;
         double[] probabilities = new double[z.length];
         for (int i = 0; i < z.length; i++) {
-            probabilities[i] = Math.exp(z[i]);
+            // Subtracting the max keeps exp() from overflowing to Infinity (and NaN)
+            probabilities[i] = Math.exp(z[i] - max);
             sum += probabilities[i];
         }
         for (int i = 0; i < z.length; i++) {

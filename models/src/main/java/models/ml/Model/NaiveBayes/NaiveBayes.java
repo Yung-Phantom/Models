@@ -439,13 +439,12 @@ public class NaiveBayes extends Model {
         this.denseTestDataset = dataset;
         this.sparse = false;
 
-        double[] predictions = predictLabels();
-        Map<String, Double> results = calculateMetrics(predictions, labels, metrics);
-
-        this.denseTestDataset = originalDenseTest;
-        this.sparse = originalSparseFlag;
-
-        return results;
+        try {
+            return calculateMetrics(predictLabels(), labels, metrics);
+        } finally {
+            this.denseTestDataset = originalDenseTest;
+            this.sparse = originalSparseFlag;
+        }
     }
 
     @Override
@@ -469,14 +468,12 @@ public class NaiveBayes extends Model {
         this.sparseTestDataset = dataset;
         this.sparse = true;
 
-        double[] predictions = predictLabels();
-        Map<String, Double> results = calculateMetrics(predictions, labels, metrics);
-
-        // Restore state
-        this.sparseTestDataset = originalSparseTest;
-        this.sparse = originalSparseFlag;
-
-        return results;
+        try {
+            return calculateMetrics(predictLabels(), labels, metrics);
+        } finally {
+            this.sparseTestDataset = originalSparseTest;
+            this.sparse = originalSparseFlag;
+        }
     }
 
     @Override
@@ -588,33 +585,6 @@ public class NaiveBayes extends Model {
     }
 
     private Map<String, Double> calculateMetrics(double[] predictions, double[] labels, String[] metrics) {
-        Map<String, Double> results = new HashMap<>();
-        int[] actualInt = Arrays.stream(labels).mapToInt(d -> (int) d).toArray();
-        int[] predInt = Arrays.stream(predictions).mapToInt(d -> (int) d).toArray();
-        double[] predDouble = predictions;
-
-        for (String metric : metrics) {
-            switch (metric.toLowerCase()) {
-                case "accuracy":
-                    results.put("accuracy", Metrics.accuracy(predInt, actualInt));
-                    break;
-                case "precision":
-                    results.put("precision", Metrics.precision(predInt, actualInt, 1));
-                    break;
-                case "recall":
-                    results.put("recall", Metrics.recall(predInt, actualInt, 1));
-                    break;
-                case "mse":
-                    results.put("mse", Metrics.mse(predDouble, labels));
-                    break;
-                case "rmse":
-                    results.put("rmse", Metrics.rmse(predDouble, labels));
-                    break;
-                case "mae":
-                    results.put("mae", Metrics.mae(predDouble, labels));
-                    break;
-            }
-        }
-        return results;
+        return Metrics.classification(predictions, labels, metrics);
     }
 }

@@ -26,7 +26,11 @@ public class TFIDF {
     }
 
     public void fit(List<String> corpus) {
-        abstractTFIDF.fit(corpus);
+        if (tokenizer != null) {
+            abstractTFIDF.fit(corpus, tokenizer);
+        } else {
+            abstractTFIDF.fit(corpus);
+        }
         computeIDF(corpus);
     }
 

@@ -547,13 +547,12 @@ public class LogisticRegression extends Model {
         this.denseTestDataset = dataset;
         this.sparse = false;
 
-        double[] predictions = predictLabels();
-        Map<String, Double> results = calculateMetrics(predictions, labels, metrics);
-
-        this.denseTestDataset = originalDenseTest;
-        this.sparse = originalSparseFlag;
-
-        return results;
+        try {
+            return calculateMetrics(predictLabels(), labels, metrics);
+        } finally {
+            this.denseTestDataset = originalDenseTest;
+            this.sparse = originalSparseFlag;
+        }
     }
 
     @Override
@@ -577,14 +576,12 @@ public class LogisticRegression extends Model {
         this.sparseTestDataset = dataset;
         this.sparse = true;
 
-        double[] predictions = predictLabels();
-        Map<String, Double> results = calculateMetrics(predictions, labels, metrics);
-
-        // Restore state
-        this.sparseTestDataset = originalSparseTest;
-        this.sparse = originalSparseFlag;
-
-        return results;
+        try {
+            return calculateMetrics(predictLabels(), labels, metrics);
+        } finally {
+            this.sparseTestDataset = originalSparseTest;
+            this.sparse = originalSparseFlag;
+        }
     }
 
     @Override
@@ -890,7 +887,7 @@ public class LogisticRegression extends Model {
     // --- Initialization helpers ---
 
     private void initDenseParams(String method, double learningRate, int epochs, double lambda) {
-        this.method = (method != null) ? method.toLowerCase() : DEFAULT_DENSE_METHOD;
+        this.method = (method != null) ? method.toLowerCase() : defaultMethod();
         this.learningRate = (learningRate > 0 && learningRate <= 1) ? learningRate : DEFAULT_LEARNING_RATE;
         this.epochs = (epochs > 0) ? epochs : DEFAULT_EPOCHS;
         if (lambda < 0 || Double.isNaN(lambda) || Double.isInfinite(lambda)) {
@@ -901,7 +898,7 @@ public class LogisticRegression extends Model {
     }
 
     private void initSparseParams(String method, double learningRate, int epochs, double lambda) {
-        this.method = (method != null) ? method.toLowerCase() : DEFAULT_SPARSE_METHOD;
+        this.method = (method != null) ? method.toLowerCase() : defaultMethod();
         this.learningRate = (learningRate > 0 && learningRate <= 1) ? learningRate : DEFAULT_LEARNING_RATE;
         this.epochs = (epochs > 0) ? epochs : DEFAULT_EPOCHS;
         if (lambda < 0 || Double.isNaN(lambda) || Double.isInfinite(lambda)) {
@@ -912,7 +909,7 @@ public class LogisticRegression extends Model {
     }
 
     private void initDenseParams() {
-        this.method = (method != null) ? method.toLowerCase() : DEFAULT_DENSE_METHOD;
+        this.method = (method != null) ? method.toLowerCase() : defaultMethod();
         this.learningRate = (learningRate > 0 && learningRate <= 1) ? learningRate : DEFAULT_LEARNING_RATE;
         this.epochs = (epochs > 0) ? epochs : DEFAULT_EPOCHS;
         if (lambda < 0 || Double.isNaN(lambda) || Double.isInfinite(lambda)) {
@@ -922,7 +919,7 @@ public class LogisticRegression extends Model {
     }
 
     private void initSparseParams() {
-        this.method = (method != null) ? method.toLowerCase() : DEFAULT_SPARSE_METHOD;
+        this.method = (method != null) ? method.toLowerCase() : defaultMethod();
         this.learningRate = (learningRate > 0 && learningRate <= 1) ? learningRate : DEFAULT_LEARNING_RATE;
         this.epochs = (epochs > 0) ? epochs : DEFAULT_EPOCHS;
         if (lambda < 0 || Double.isNaN(lambda) || Double.isInfinite(lambda)) {
@@ -946,34 +943,19 @@ public class LogisticRegression extends Model {
         }
     }
 
-    private Map<String, Double> calculateMetrics(double[] predictions, double[] labels, String[] metrics) {
-        Map<String, Double> results = new HashMap<>();
-        int[] actualInt = Arrays.stream(labels).mapToInt(d -> (int) d).toArray();
-        int[] predInt = Arrays.stream(predictions).mapToInt(d -> (int) d).toArray();
-        double[] predDouble = predictions;
-
-        for (String metric : metrics) {
-            switch (metric.toLowerCase()) {
-                case "accuracy":
-                    results.put("accuracy", Metrics.accuracy(predInt, actualInt));
-                    break;
-                case "precision":
-                    results.put("precision", Metrics.precision(predInt, actualInt, 1));
-                    break;
-                case "recall":
-                    results.put("recall", Metrics.recall(predInt, actualInt, 1));
-                    break;
-                case "mse":
-                    results.put("mse", Metrics.mse(predDouble, labels));
-                    break;
-                case "rmse":
-                    results.put("rmse", Metrics.rmse(predDouble, labels));
-                    break;
-                case "mae":
-                    results.put("mae", Metrics.mae(predDouble, labels));
-                    break;
+    /** Used only when the caller names no method: binary for 0/1 labels, otherwise multinomial. */
+    private String defaultMethod() {
+        if (trainingLabels != null) {
+            for (double label : trainingLabels) {
+                if (label > 1) {
+                    return "multinomial";
+                }
             }
         }
-        return results;
+        return DEFAULT_DENSE_METHOD;
+    }
+
+    private Map<String, Double> calculateMetrics(double[] predictions, double[] labels, String[] metrics) {
+        return Metrics.classification(predictions, labels, metrics);
     }
 }

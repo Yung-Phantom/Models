@@ -114,7 +114,7 @@ public final class TextDatasetLoader {
                 continue;
             }
 
-            if (labelStr == null) {
+            if (labelStr == null || labelStr.trim().isEmpty()) {
                 continue; // Skip rows with missing label
             }
 
@@ -187,6 +187,6 @@ public final class TextDatasetLoader {
 
     private static String getExtension(String path) {
         int i = path.lastIndexOf('.');
-        return (i < 0) ? "" : path.substring(i + 1);
+        return (i < 0) ? "" : path.substring(i + 1).toLowerCase(java.util.Locale.ROOT);
     }
 }

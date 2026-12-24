@@ -27,6 +27,9 @@ public final class JsonParser {
     public JsonParser(BufferedReader reader) throws IOException {
         this.reader = reader;
         nextChar();
+        if (ch == '\uFEFF') {
+            nextChar();
+        }
     }
 
     /**

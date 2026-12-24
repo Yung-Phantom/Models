@@ -36,7 +36,13 @@ public final class CsvParser {
 
         try (BufferedReader reader = Files.newBufferedReader(Paths.get(path), StandardCharsets.UTF_8)) {
             String line;
+            boolean first = true;
             while ((line = reader.readLine()) != null) {
+                // Excel and many editors prepend a byte-order mark to UTF-8 files
+                if (first && line.startsWith("\uFEFF")) {
+                    line = line.substring(1);
+                }
+                first = false;
                 if (lineBuilder.length() > 0) {
                     lineBuilder.append('\n');
                 }

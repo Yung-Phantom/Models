@@ -1,5 +1,9 @@
 package models.ml.Model.SVM;
 
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Random;
 import java.util.List;
 import java.util.Map;
 
@@ -47,6 +51,10 @@ public class AbstractSVM {
     protected double coef0;
 
     // Feature normalization for scale-invariant training
+    /** One-vs-rest sub-models; non-null only for multi-class (or non 0/1, -1/1) labels. */
+    private AbstractSVM[] ovr;
+    private double[] classLabels;
+
     private double[] featureMeans;
     private double[] featureStds;
     private boolean featuresNormalized = false;
@@ -87,7 +95,24 @@ public class AbstractSVM {
             throw new IllegalArgumentException("Degree must be positive.");
         if (coef0 < 0)
             throw new IllegalArgumentException("Coef0 must be non-negative.");
-        this.dataset = dataset;
+        if (needsOneVsRest(labels)) {
+            this.numSamples = dataset.length;
+            this.numFeatures = dataset[0].length;
+            this.method = method.toLowerCase();
+            this.kernel = kernel.toLowerCase();
+            this.ovr = new AbstractSVM[classLabels.length];
+            for (int k = 0; k < ovr.length; k++) {
+                ovr[k] = new AbstractSVM(dataset, oneVsRest(labels, classLabels[k]), C, learningRate, epochs,
+                        kernel, method, gamma, degree, coef0);
+            }
+            return;
+        }
+
+        // Copy: feature normalization below must never alter the caller's data
+        this.dataset = new double[dataset.length][];
+        for (int i = 0; i < dataset.length; i++) {
+            this.dataset[i] = dataset[i].clone();
+        }
         this.labels = normalizeLabels(labels);
         this.numSamples = dataset.length;
         this.numFeatures = dataset[0].length;
@@ -215,6 +240,19 @@ public class AbstractSVM {
         if (method == null)
             throw new IllegalArgumentException("Method cannot be null.");
 
+        if (needsOneVsRest(labels)) {
+            this.numSamples = labels.length;
+            this.method = method.toLowerCase();
+            this.kernel = kernel.toLowerCase();
+            this.ovr = new AbstractSVM[classLabels.length];
+            for (int k = 0; k < ovr.length; k++) {
+                ovr[k] = new AbstractSVM(sparseDataset, oneVsRest(labels, classLabels[k]), C, learningRate,
+                        epochs, kernel, method, gamma, degree, coef0);
+            }
+            this.numFeatures = ovr[0].numFeatures;
+            return;
+        }
+
         this.sparseDataset = sparseDataset;
         this.labels = normalizeLabels(labels);
         this.numSamples = labels.length;
@@ -304,36 +342,49 @@ public class AbstractSVM {
         }
 
         // Dual coordinate ascent (SMO-like simplified loop)
-        for (int epoch = 0; epoch < epochs; epoch++) {
+        Random random = new Random(42);
+        int quietPasses = 0;
+        for (int epoch = 0; epoch < epochs && quietPasses < 5 && numSamples > 1; epoch++) {
+            int changed = 0;
             for (int i = 0; i < numSamples; i++) {
                 double Ei = predictScoreDual(i, K) - labels[i];
                 double yi = labels[i];
 
                 if ((yi * Ei < -1e-3 && alpha[i] < C) || (yi * Ei > 1e-3 && alpha[i] > 0)) {
-                    int j = (i + 1) % numSamples;
+                    int j = random.nextInt(numSamples - 1);
+                    if (j >= i)
+                        j++;
                     double Ej = predictScoreDual(j, K) - labels[j];
 
                     double kii = K[i][i];
                     double kjj = K[j][j];
                     double kij = K[i][j];
-
                     double eta = kii + kjj - 2 * kij;
                     if (eta <= 0)
                         continue;
 
                     double alphaIOld = alpha[i];
                     double alphaJOld = alpha[j];
-                    alpha[j] += labels[j] * (Ei - Ej) / eta;
-                    alpha[j] = Math.max(0, Math.min(C, alpha[j]));
+
+                    // Box limits that keep both alphas in [0, C] and sum(alpha * y) unchanged
+                    boolean same = labels[i] == labels[j];
+                    double low = same ? Math.max(0, alphaIOld + alphaJOld - C) : Math.max(0, alphaJOld - alphaIOld);
+                    double high = same ? Math.min(C, alphaIOld + alphaJOld) : Math.min(C, C + alphaJOld - alphaIOld);
+
+                    double next = Math.max(low, Math.min(high, alphaJOld + labels[j] * (Ei - Ej) / eta));
+                    if (Math.abs(next - alphaJOld) < 1e-8)
+                        continue;
+                    alpha[j] = next;
                     alpha[i] += labels[i] * labels[j] * (alphaJOld - alpha[j]);
 
                     updateBias(i, j, Ei, Ej, labels[i], labels[j], kii, kjj, kij, alphaIOld, alphaJOld);
+                    changed++;
                 }
             }
+            quietPasses = changed == 0 ? quietPasses + 1 : 0;
         }
 
-        // If linear kernel, build primal weights from alphas
-        if ("linearkernel".equalsIgnoreCase(kernel)) {
+        if ("linearkernel".equalsIgnoreCase(kernel) || "linear".equalsIgnoreCase(kernel)) {
             for (int i = 0; i < numSamples; i++) {
                 double y = labels[i];
                 double[] x = getX(i);
@@ -426,6 +477,8 @@ public class AbstractSVM {
     }
 
     public double predictScore(double[] row) {
+        if (ovr != null)
+            throw new IllegalStateException("Multi-class model has one score per class; use probabilities()");
         if ("svc".equalsIgnoreCase(this.method)) {
             double sum = 0.0;
 
@@ -453,6 +506,8 @@ public class AbstractSVM {
             if (Double.isNaN(val) || Double.isInfinite(val))
                 throw new IllegalArgumentException("Sparse vector contains NaN or Infinity");
         }
+        if (ovr != null)
+            return (int) best(probabilities(row));
         int raw = linearDecisionSparse(weights, row, bias) >= 0 ? 1 : -1;
         return restoreLabel(raw);
     }
@@ -463,8 +518,69 @@ public class AbstractSVM {
 
         if (row.length != numFeatures)
             throw new IllegalArgumentException("Row must have exactly " + numFeatures + " features.");
+        if (ovr != null)
+            return (int) best(probabilities(row));
         int raw = predictScore(row) >= 0 ? 1 : -1;
         return restoreLabel(raw);
+    }
+
+    /** Sigmoid-squashed scores keyed by the original labels (not calibrated probabilities). */
+    public Map<Integer, Double> probabilities(double[] row) {
+        Map<Integer, Double> out = new HashMap<>();
+        if (ovr == null)
+            return binaryProbabilities(predictScore(row));
+        for (int k = 0; k < ovr.length; k++)
+            out.put((int) classLabels[k], sigmoid(ovr[k].predictScore(row)));
+        return normalize(out);
+    }
+
+    public Map<Integer, Double> probabilities(Map<Integer, Double> row) {
+        Map<Integer, Double> out = new HashMap<>();
+        if (ovr == null)
+            return binaryProbabilities(linearDecisionSparse(weights, row, bias));
+        for (int k = 0; k < ovr.length; k++)
+            out.put((int) classLabels[k], sigmoid(ovr[k].linearDecisionSparse(ovr[k].weights, row, ovr[k].bias)));
+        return normalize(out);
+    }
+
+    private Map<Integer, Double> binaryProbabilities(double score) {
+        Map<Integer, Double> out = new HashMap<>();
+        out.put(restoreLabel(1), sigmoid(score));
+        out.put(restoreLabel(-1), 1.0 - sigmoid(score));
+        return out;
+    }
+
+    private static double sigmoid(double z) {
+        return 1.0 / (1.0 + Math.exp(-z));
+    }
+
+    private static Map<Integer, Double> normalize(Map<Integer, Double> p) {
+        double sum = 0.0;
+        for (double v : p.values())
+            sum += v;
+        if (sum > 0) {
+            for (var e : p.entrySet())
+                e.setValue(e.getValue() / sum);
+        }
+        return p;
+    }
+
+    private static double best(Map<Integer, Double> p) {
+        return Collections.max(p.entrySet(), Map.Entry.comparingByValue()).getKey();
+    }
+
+    private boolean needsOneVsRest(double[] y) {
+        double[] distinct = Arrays.stream(y).distinct().sorted().toArray();
+        boolean standard = Arrays.stream(distinct).allMatch(v -> v == 0 || v == 1)
+                || Arrays.stream(distinct).allMatch(v -> v == -1 || v == 1);
+        if (standard)
+            return false;
+        classLabels = distinct;
+        return true;
+    }
+
+    private static double[] oneVsRest(double[] y, double positive) {
+        return Arrays.stream(y).map(v -> v == positive ? 1 : -1).toArray();
     }
 
     public double[] getWeights() {

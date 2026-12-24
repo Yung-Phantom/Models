@@ -1,5 +1,6 @@
 package models.ml.Preprocessing.Text.BagOfWords;
 
+import models.ml.Utils.Json;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -122,7 +123,7 @@ public class AbstractBagOfWords {
         sb.append("{\"vocab\":{");
         int i = 0;
         for (Map.Entry<String, Integer> e : vocabulary.entrySet()) {
-            sb.append("\"").append(escape(e.getKey())).append("\":").append(e.getValue());
+            sb.append("\"").append(Json.escape(e.getKey())).append("\":").append(e.getValue());
             if (++i < vocabulary.size())
                 sb.append(",");
         }
@@ -135,74 +136,20 @@ public class AbstractBagOfWords {
         if (json == null || json.isEmpty())
             return bow;
 
-        int vocabIdx = json.indexOf("\"vocab\"");
-        if (vocabIdx < 0)
-            return bow;
-        int start = json.indexOf('{', vocabIdx);
-        if (start < 0)
-            return bow;
-        int end = findMatchingBrace(json, start);
-        if (end < 0)
+        Object root = Json.parse(json);
+        Object vocab = root instanceof Map ? ((Map<?, ?>) root).get("vocab") : null;
+        if (!(vocab instanceof Map))
             return bow;
 
-        String body = json.substring(start + 1, end).trim();
-        int pos = 0;
-        while (pos < body.length()) {
-            while (pos < body.length() && (Character.isWhitespace(body.charAt(pos)) || body.charAt(pos) == ','))
-                pos++;
-            if (pos >= body.length() || body.charAt(pos) != '"')
-                break;
-
-            int keyStart = pos + 1;
-            int keyEnd = body.indexOf('"', keyStart);
-            if (keyEnd < 0)
-                break;
-            String key = unescape(body.substring(keyStart, keyEnd));
-            pos = keyEnd + 1;
-            while (pos < body.length() && (Character.isWhitespace(body.charAt(pos)) || body.charAt(pos) == ':'))
-                pos++;
-
-            int numStart = pos;
-            while (pos < body.length() && (Character.isDigit(body.charAt(pos)) || body.charAt(pos) == '-'))
-                pos++;
-            if (numStart == pos)
-                break;
-
-            try {
-                int idx = Integer.parseInt(body.substring(numStart, pos));
-                bow.vocabulary.put(key, idx);
-            } catch (NumberFormatException ignored) {
-            }
-        }
+        ((Map<?, ?>) vocab).entrySet().stream()
+                .sorted(Comparator.comparingInt(e -> ((Number) e.getValue()).intValue()))
+                .forEach(e -> bow.vocabulary.put((String) e.getKey(), ((Number) e.getValue()).intValue()));
         return bow;
     }
 
     /** -------------------- HELPERS -------------------- */
     private String preprocess(String doc) {
         return toLowerCase ? doc.toLowerCase(Locale.ROOT) : doc;
-    }
-
-    private static int findMatchingBrace(String s, int start) {
-        int depth = 0;
-        for (int i = start; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '{')
-                depth++;
-            else if (c == '}') {
-                depth--;
-                if (depth == 0)
-                    return i;
-            }
-        }
-        return -1;
-    }
-
-    private static String escape(String s) {
-        return s == null ? "" : s.replace("\\", "\\\\").replace("\"", "\\\"");
-    }
-
-    private static String unescape(String s) {
-        return s == null ? "" : s.replace("\\\"", "\"").replace("\\\\", "\\");
     }
 
     public Map<Integer, Integer> mergeSparse(List<Map<Integer, Integer>> tokenMaps) {

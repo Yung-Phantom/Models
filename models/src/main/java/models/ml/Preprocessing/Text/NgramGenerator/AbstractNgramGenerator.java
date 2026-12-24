@@ -38,7 +38,7 @@ public class AbstractNgramGenerator {
         if (text == null || text.isEmpty())
             return tokens;
 
-        String doc = toLowerCase ? text.toLowerCase() : text;
+        String doc = toLowerCase ? text.toLowerCase(java.util.Locale.ROOT) : text;
         Matcher matcher = tokenPattern.matcher(doc);
 
         while (matcher.find()) {

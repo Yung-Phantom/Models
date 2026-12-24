@@ -530,13 +530,12 @@ public class LinearRegression extends Model {
         this.denseTestDataset = dataset;
         this.sparse = false;
 
-        double[] predictions = predictLabels();
-        Map<String, Double> results = calculateMetrics(predictions, labels, metrics);
-
-        this.denseTestDataset = originalDenseTest;
-        this.sparse = originalSparseFlag;
-
-        return results;
+        try {
+            return calculateMetrics(predictLabels(), labels, metrics);
+        } finally {
+            this.denseTestDataset = originalDenseTest;
+            this.sparse = originalSparseFlag;
+        }
     }
 
     @Override
@@ -560,14 +559,12 @@ public class LinearRegression extends Model {
         this.sparseTestDataset = dataset;
         this.sparse = true;
 
-        double[] predictions = predictLabels();
-        Map<String, Double> results = calculateMetrics(predictions, labels, metrics);
-
-        // Restore state
-        this.sparseTestDataset = originalSparseTest;
-        this.sparse = originalSparseFlag;
-
-        return results;
+        try {
+            return calculateMetrics(predictLabels(), labels, metrics);
+        } finally {
+            this.sparseTestDataset = originalSparseTest;
+            this.sparse = originalSparseFlag;
+        }
     }
 
     @Override

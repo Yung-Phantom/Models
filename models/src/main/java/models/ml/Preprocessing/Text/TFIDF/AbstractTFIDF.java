@@ -1,6 +1,7 @@
 package models.ml.Preprocessing.Text.TFIDF;
 
 import java.util.*;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -25,16 +26,26 @@ public class AbstractTFIDF {
      * Build vocabulary and document frequencies
      */
     public void fit(List<String> corpus) {
+        fit(corpus, doc -> {
+            List<String> tokens = new ArrayList<>();
+            Matcher matcher = tokenPattern.matcher(doc.toLowerCase(Locale.ROOT));
+            while (matcher.find()) {
+                tokens.add(matcher.group());
+            }
+            return tokens;
+        });
+    }
+
+    public void fit(List<String> corpus, Function<String, List<String>> tokenizer) {
+        vocabulary.clear();
+        documentFrequencies.clear();
         int index = 0;
         numDocuments = corpus.size();
 
         for (String doc : corpus) {
             Set<String> seen = new HashSet<>();
-            Matcher matcher = tokenPattern.matcher(doc.toLowerCase());
 
-            while (matcher.find()) {
-                String token = matcher.group();
-
+            for (String token : tokenizer.apply(doc)) {
                 if (!vocabulary.containsKey(token)) {
                     vocabulary.put(token, index++);
                 }

@@ -28,7 +28,7 @@ public final class SqliteLoader {
         try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath);
              Statement stmt = conn.createStatement()) {
 
-            ResultSet table = stmt.executeQuery("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1");
+            ResultSet table = stmt.executeQuery("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1");
             if (!table.next()) {
                 throw new SQLException("No table found");
             }
@@ -49,7 +49,8 @@ public final class SqliteLoader {
                 while (rs.next()) {
                     String[] row = new String[cols];
                     for (int i = 1; i <= cols; i++) {
-                        row[i - 1] = String.valueOf(rs.getObject(i));
+                        Object value = rs.getObject(i);
+                        row[i - 1] = value == null ? "" : String.valueOf(value);
                     }
                     rows.add(row);
                 }

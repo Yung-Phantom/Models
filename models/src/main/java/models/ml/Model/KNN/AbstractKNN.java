@@ -404,7 +404,7 @@ public class AbstractKNN {
         }
         java.util.Arrays.sort(indices, (a, b) -> Double.compare(distances[a], distances[b]));
 
-        Map<Integer, Integer> counts = new HashMap<>();
+        Map<Integer, Integer> counts = new LinkedHashMap<>(); // nearest label first, so it wins ties
         for (int i = 0; i < Math.min(k, numSamples); i++) {
             int idx = indices[i];
             int label = (int) trainingLabels[idx];

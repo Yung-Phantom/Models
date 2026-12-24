@@ -583,6 +583,6 @@ public class DatasetLoader {
      */
     public static String getExtension(String path) {
         int i = path.lastIndexOf('.');
-        return (i < 0) ? "" : path.substring(i + 1);
+        return (i < 0) ? "" : path.substring(i + 1).toLowerCase(java.util.Locale.ROOT);
     }
 }

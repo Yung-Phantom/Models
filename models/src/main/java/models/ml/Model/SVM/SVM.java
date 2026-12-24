@@ -1,5 +1,6 @@
 package models.ml.Model.SVM;
 
+import java.io.EOFException;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -429,18 +430,9 @@ public class SVM extends Model {
         int n = sparse ? sparseTestDataset.size() : denseTestDataset.length;
 
         for (int i = 0; i < n; i++) {
-            double score = sparse
-                    ? svm.linearDecisionSparse(svm.getWeights(), sparseTestDataset.get(i), svm.getBias())
-                    : svm.predictScore(denseTestDataset[i]);
-
-            // Sigmoid transform
-            double probPositive = 1.0 / (1.0 + Math.exp(-score));
-            double probNegative = 1.0 - probPositive;
-
-            Map<Integer, Double> probMap = new HashMap<>();
-            probMap.put(1, probPositive);
-            probMap.put(-1, probNegative);
-
+            Map<Integer, Double> probMap = sparse
+                    ? svm.probabilities(sparseTestDataset.get(i))
+                    : svm.probabilities(denseTestDataset[i]);
             probabilities.add(probMap);
         }
         return probabilities;
@@ -476,14 +468,12 @@ public class SVM extends Model {
         this.denseTestDataset = dataset;
         this.sparse = false;
 
-        double[] predictions = predictLabels();
-        Map<String, Double> results = calculateMetrics(predictions, labels, metrics);
-
-        // Restore state
-        this.denseTestDataset = originalDenseTest;
-        this.sparse = originalSparseFlag;
-
-        return results;
+        try {
+            return calculateMetrics(predictLabels(), labels, metrics);
+        } finally {
+            this.denseTestDataset = originalDenseTest;
+            this.sparse = originalSparseFlag;
+        }
     }
 
     @Override
@@ -499,14 +489,12 @@ public class SVM extends Model {
         this.sparseTestDataset = dataset;
         this.sparse = true;
 
-        double[] predictions = predictLabels();
-        Map<String, Double> results = calculateMetrics(predictions, labels, metrics);
-
-        // Restore state
-        this.sparseTestDataset = originalSparseTest;
-        this.sparse = originalSparseFlag;
-
-        return results;
+        try {
+            return calculateMetrics(predictLabels(), labels, metrics);
+        } finally {
+            this.sparseTestDataset = originalSparseTest;
+            this.sparse = originalSparseFlag;
+        }
     }
 
     @Override
@@ -538,6 +526,9 @@ public class SVM extends Model {
             }
             oos.writeObject(this.trainingLabels);
             oos.writeObject(this.testLabels);
+            oos.writeObject(this.gamma);
+            oos.writeObject(this.degree);
+            oos.writeObject(this.coef0);
         } catch (IOException e) {
             throw new RuntimeException("Error saving SVM model: " + e.getMessage(), e);
         }
@@ -565,6 +556,16 @@ public class SVM extends Model {
             }
             this.trainingLabels = (double[]) ois.readObject();
             this.testLabels = (double[]) ois.readObject();
+            try {
+                this.gamma = (double) ois.readObject();
+                this.degree = (int) ois.readObject();
+                this.coef0 = (double) ois.readObject();
+            } catch (EOFException olderFile) {
+                // Files written before these were saved
+                this.gamma = DEFAULT_GAMMA;
+                this.degree = DEFAULT_DEGREE;
+                this.coef0 = DEFAULT_COEF0;
+            }
 
             // Rebuild the SVM
             refresh();
@@ -691,33 +692,6 @@ public class SVM extends Model {
     }
 
     private Map<String, Double> calculateMetrics(double[] predictions, double[] labels, String[] metrics) {
-        Map<String, Double> results = new HashMap<>();
-        int[] actualInt = Arrays.stream(labels).mapToInt(d -> (int) d).toArray();
-        int[] predInt = Arrays.stream(predictions).mapToInt(d -> (int) d).toArray();
-        double[] predDouble = predictions;
-
-        for (String metric : metrics) {
-            switch (metric.toLowerCase()) {
-                case "accuracy":
-                    results.put("accuracy", Metrics.accuracy(predInt, actualInt));
-                    break;
-                case "precision":
-                    results.put("precision", Metrics.precision(predInt, actualInt, 1));
-                    break;
-                case "recall":
-                    results.put("recall", Metrics.recall(predInt, actualInt, 1));
-                    break;
-                case "mse":
-                    results.put("mse", Metrics.mse(predDouble, labels));
-                    break;
-                case "rmse":
-                    results.put("rmse", Metrics.rmse(predDouble, labels));
-                    break;
-                case "mae":
-                    results.put("mae", Metrics.mae(predDouble, labels));
-                    break;
-            }
-        }
-        return results;
+        return Metrics.classification(predictions, labels, metrics);
     }
 }

@@ -1,5 +1,11 @@
 package models.ml.Model;
 
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.IntToDoubleFunction;
+
 public class Metrics {
     
     // --- Classification Metrics ---
@@ -62,9 +68,51 @@ public class Metrics {
             else if (predictions[i] == positiveClass && labels[i] != positiveClass) fp++;
             else if (predictions[i] != positiveClass && labels[i] == positiveClass) fn++;
         }
-        double numerator = (tp * tn - fp * fn);
-        double denominator = Math.sqrt((tp + fp) * (tp + fn) * (tn + fp) * (tn + fn));
+        double numerator = (double) tp * tn - (double) fp * fn;
+        double denominator = Math.sqrt((double) (tp + fp) * (tp + fn) * (tn + fp) * (tn + fn));
         return denominator == 0 ? 0.0 : numerator / denominator;
+    }
+
+    /**
+     * Computes the named metrics for a classifier. With 0/1 or -1/1 labels the positive class is 1;
+     * otherwise precision, recall etc. are macro-averaged over the classes present in {@code labels}.
+     */
+    public static Map<String, Double> classification(double[] predictions, double[] labels, String[] metrics) {
+        if (predictions.length != labels.length || labels.length == 0) {
+            throw new IllegalArgumentException("Predictions and labels must have same non-zero length");
+        }
+        int[] actual = Arrays.stream(labels).mapToInt(d -> (int) d).toArray();
+        int[] predicted = Arrays.stream(predictions).mapToInt(d -> (int) d).toArray();
+        int[] classes = Arrays.stream(actual).distinct().sorted().toArray();
+        boolean binary = Arrays.stream(classes).allMatch(v -> v == 0 || v == 1)
+                || Arrays.stream(classes).allMatch(v -> v == -1 || v == 1);
+        int[] scored = binary ? new int[] { 1 } : classes;
+
+        Map<String, Double> results = new HashMap<>();
+        for (String metric : metrics) {
+            String name = metric.toLowerCase(Locale.ROOT);
+            double value = switch (name) {
+                case "accuracy" -> accuracy(predicted, actual);
+                case "precision" -> average(scored, k -> precision(predicted, actual, k));
+                case "recall" -> average(scored, k -> recall(predicted, actual, k));
+                case "specificity" -> average(scored, k -> specificity(predicted, actual, k));
+                case "f1score" -> average(scored, k -> f1Score(predicted, actual, k));
+                case "balancedaccuracy" -> average(scored, k -> balancedAccuracy(predicted, actual, k));
+                case "mcc" -> average(scored, k -> mcc(predicted, actual, k));
+                case "mse" -> mse(predictions, labels);
+                case "rmse" -> rmse(predictions, labels);
+                case "mae" -> mae(predictions, labels);
+                case "r2" -> r2(predictions, labels);
+                default -> throw new IllegalArgumentException("Unknown metric: " + metric);
+            };
+            results.put(metric, value); // keyed exactly as requested, so callers can look it up
+            results.put(name, value);
+        }
+        return results;
+    }
+
+    private static double average(int[] classes, IntToDoubleFunction score) {
+        return Arrays.stream(classes).mapToDouble(score::applyAsDouble).average().orElse(0.0);
     }
 
     // --- Regression Metrics ---

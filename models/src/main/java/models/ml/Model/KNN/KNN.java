@@ -485,13 +485,12 @@ public class KNN extends Model {
         this.denseTestDataset = dataset;
         this.sparse = false;
 
-        double[] predictions = predictLabels();
-        Map<String, Double> results = calculateMetrics(predictions, labels, metrics);
-
-        this.denseTestDataset = originalDenseTest;
-        this.sparse = originalSparseFlag;
-
-        return results;
+        try {
+            return calculateMetrics(predictLabels(), labels, metrics);
+        } finally {
+            this.denseTestDataset = originalDenseTest;
+            this.sparse = originalSparseFlag;
+        }
     }
 
     @Override
@@ -515,14 +514,12 @@ public class KNN extends Model {
         this.sparseTestDataset = dataset;
         this.sparse = true;
 
-        double[] predictions = predictLabels();
-        Map<String, Double> results = calculateMetrics(predictions, labels, metrics);
-
-        // Restore state
-        this.sparseTestDataset = originalSparseTest;
-        this.sparse = originalSparseFlag;
-
-        return results;
+        try {
+            return calculateMetrics(predictLabels(), labels, metrics);
+        } finally {
+            this.sparseTestDataset = originalSparseTest;
+            this.sparse = originalSparseFlag;
+        }
     }
 
     @Override
@@ -632,7 +629,10 @@ public class KNN extends Model {
 
     public LinkedHashMap<Integer, Double> getNeighboursWithDistance(int queryIndex) {
         int n = sparse ? sparseTrainingDataset.size() : denseTrainingDataset.length;
-        if (queryIndex < 0 || queryIndex >= n) {
+        int queries = sparse
+                ? (sparseTestDataset == null ? 0 : sparseTestDataset.size())
+                : (denseTestDataset == null ? 0 : denseTestDataset.length);
+        if (queryIndex < 0 || queryIndex >= queries) {
             throw new IndexOutOfBoundsException("Query index out of bounds.");
         }
         Map<Integer, Double> distances = new HashMap<>();
@@ -675,39 +675,12 @@ public class KNN extends Model {
 
         Map<Integer, Double> probs = new HashMap<>();
         for (var e : counts.entrySet()) {
-            probs.put(e.getKey(), e.getValue() / (double) k);
+            probs.put(e.getKey(), e.getValue() / (double) neighbours.size());
         }
         return probs;
     }
 
     private Map<String, Double> calculateMetrics(double[] predictions, double[] labels, String[] metrics) {
-        Map<String, Double> results = new HashMap<>();
-        int[] actualInt = Arrays.stream(labels).mapToInt(d -> (int) d).toArray();
-        int[] predInt = Arrays.stream(predictions).mapToInt(d -> (int) d).toArray();
-        double[] predDouble = predictions;
-
-        for (String metric : metrics) {
-            switch (metric.toLowerCase()) {
-                case "accuracy":
-                    results.put("accuracy", Metrics.accuracy(predInt, actualInt));
-                    break;
-                case "precision":
-                    results.put("precision", Metrics.precision(predInt, actualInt, 1));
-                    break;
-                case "recall":
-                    results.put("recall", Metrics.recall(predInt, actualInt, 1));
-                    break;
-                case "mse":
-                    results.put("mse", Metrics.mse(predDouble, labels));
-                    break;
-                case "rmse":
-                    results.put("rmse", Metrics.rmse(predDouble, labels));
-                    break;
-                case "mae":
-                    results.put("mae", Metrics.mae(predDouble, labels));
-                    break;
-            }
-        }
-        return results;
+        return Metrics.classification(predictions, labels, metrics);
     }
 }

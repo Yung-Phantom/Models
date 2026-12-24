@@ -187,15 +187,7 @@ public abstract class Model {
         if (split == null) {
             throw new IllegalArgumentException("Split cannot be null.");
         }
-        this.denseTrainingDataset = split.train;
-        this.denseTestDataset = split.test;
-        if (denseTrainingDataset == null) {
-            throw new IllegalArgumentException("Training dataset cannot be null.");
-        }
-        if (denseTestDataset == null) {
-            throw new IllegalArgumentException("Test dataset cannot be null.");
-        }
-        this.sparse = false;
+        useSplit(split);
     }
 
     protected Model(DatasetLoader loader, double splitDecimal, String splitStrategy) {
@@ -210,15 +202,7 @@ public abstract class Model {
         if (split == null) {
             throw new IllegalArgumentException("Split cannot be null.");
         }
-        this.denseTrainingDataset = split.train;
-        this.denseTestDataset = split.test;
-        if (denseTrainingDataset == null) {
-            throw new IllegalArgumentException("Training dataset cannot be null.");
-        }
-        if (denseTestDataset == null) {
-            throw new IllegalArgumentException("Test dataset cannot be null.");
-        }
-        this.sparse = false;
+        useSplit(split);
     }
 
     protected Model(DatasetLoader loader, int splitPercent) {
@@ -230,15 +214,7 @@ public abstract class Model {
         if (split == null) {
             throw new IllegalArgumentException("Split cannot be null.");
         }
-        this.denseTrainingDataset = split.train;
-        this.denseTestDataset = split.test;
-        if (denseTrainingDataset == null) {
-            throw new IllegalArgumentException("Training dataset cannot be null.");
-        }
-        if (denseTestDataset == null) {
-            throw new IllegalArgumentException("Test dataset cannot be null.");
-        }
-        this.sparse = false;
+        useSplit(split);
     }
 
     protected Model(DatasetLoader loader, double splitDecimal) {
@@ -250,14 +226,22 @@ public abstract class Model {
         if (split == null) {
             throw new IllegalArgumentException("Split cannot be null.");
         }
-        this.denseTrainingDataset = split.train;
-        this.denseTestDataset = split.test;
-        if (denseTrainingDataset == null) {
+        useSplit(split);
+    }
+
+    private void useSplit(DatasetSplit data) {
+        if (data.train == null) {
             throw new IllegalArgumentException("Training dataset cannot be null.");
         }
-        if (denseTestDataset == null) {
+        if (data.test == null) {
             throw new IllegalArgumentException("Test dataset cannot be null.");
         }
+        this.denseTrainingDataset = scaler.extractFeatures(data.train);
+        this.trainingLabels = scaler.extractLabelsRegression(data.train);
+        // A 100% training split leaves no test rows, which is allowed
+        boolean noTest = data.test.length == 0;
+        this.denseTestDataset = noTest ? data.test : scaler.extractFeatures(data.test);
+        this.testLabels = noTest ? new double[0] : scaler.extractLabelsRegression(data.test);
         this.sparse = false;
     }
 
@@ -526,11 +510,13 @@ public abstract class Model {
             throw new IllegalArgumentException("batchLabels must match batchDataset size");
         }
 
-        // Merge new batch into existing sparse dataset
-        if (sparseTrainingDataset == null) {
-            sparseTrainingDataset = new ArrayList<>();
+        // Merge into a new list: the caller's list may be shared with other models or be immutable
+        List<Map<Integer, Double>> merged = new ArrayList<>();
+        if (sparseTrainingDataset != null) {
+            merged.addAll(sparseTrainingDataset);
         }
-        sparseTrainingDataset.addAll(batchDataset);
+        merged.addAll(batchDataset);
+        sparseTrainingDataset = merged;
 
         int oldSize = (trainingLabels != null) ? trainingLabels.length : 0;
         int newSize = oldSize + batchLabels.length;
