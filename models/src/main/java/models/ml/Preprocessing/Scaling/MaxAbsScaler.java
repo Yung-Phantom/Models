@@ -137,6 +137,32 @@ public class MaxAbsScaler implements Transformer {
         return result;
     }
 
+    /** Maps scaled values back to the original units. NaN stays NaN. */
+    public double[] inverseTransform(double[] row) {
+        if (!fitted) {
+            throw new IllegalStateException("Scaler must be fitted before inverseTransform");
+        }
+        if (row == null || row.length != numFeatures) {
+            throw new IllegalArgumentException("Row must have exactly " + numFeatures + " features");
+        }
+        double[] result = new double[numFeatures];
+        for (int j = 0; j < numFeatures; j++) {
+            result[j] = row[j] * maxAbs[j];
+        }
+        return result;
+    }
+
+    public double[][] inverseTransform(double[][] X) {
+        if (X == null) {
+            throw new IllegalArgumentException("Input matrix cannot be null");
+        }
+        double[][] result = new double[X.length][];
+        for (int i = 0; i < X.length; i++) {
+            result[i] = inverseTransform(X[i]);
+        }
+        return result;
+    }
+
     @Override
     public double[][] fitTransform(double[][] X) {
         fit(X);

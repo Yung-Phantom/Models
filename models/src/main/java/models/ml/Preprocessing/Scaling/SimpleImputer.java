@@ -38,60 +38,144 @@ public class SimpleImputer implements Transformer {
         numFeatures = X[0].length;
         fillValues = new double[numFeatures];
 
-        for (int j = 0; j < numFeatures; j++) {
-            List<Double> values = new ArrayList<>();
-            for (double[] row : X) {
-                if (row.length != numFeatures) {
-                    throw new IllegalArgumentException("All rows must have the same number of features");
-                }
-                double val = row[j];
-                if (!Double.isNaN(val)) {
-                    values.add(val);
-                }
+        // One pass over the rows gathers every column into its own primitive array
+        double[][] columns = new double[numFeatures][X.length];
+        int[] counts = new int[numFeatures];
+        for (double[] row : X) {
+            if (row.length != numFeatures) {
+                throw new IllegalArgumentException("All rows must have the same number of features");
             }
-
-            if (values.isEmpty()) {
-                // All NaN column - fallback to 0 or constant
-                fillValues[j] = (strategy == Strategy.CONSTANT) ? constantValue : 0.0;
-            } else {
-                switch (strategy) {
-                    case MEAN:
-                        double sum = 0;
-                        for (double v : values) sum += v;
-                        fillValues[j] = sum / values.size();
-                        break;
-                    case MEDIAN:
-                        values.sort(null);
-                        int mid = values.size() / 2;
-                        if (values.size() % 2 == 0) {
-                            fillValues[j] = (values.get(mid - 1) + values.get(mid)) / 2.0;
-                        } else {
-                            fillValues[j] = values.get(mid);
-                        }
-                        break;
-                    case MOST_FREQUENT:
-                        Map<Double, Integer> counts = new HashMap<>();
-                        for (double v : values) {
-                            counts.put(v, counts.getOrDefault(v, 0) + 1);
-                        }
-                        double mostFreq = values.get(0);
-                        int maxCount = 0;
-                        for (Map.Entry<Double, Integer> e : counts.entrySet()) {
-                            if (e.getValue() > maxCount || (e.getValue() == maxCount && e.getKey() < mostFreq)) {
-                                maxCount = e.getValue();
-                                mostFreq = e.getKey();
-                            }
-                        }
-                        fillValues[j] = mostFreq;
-                        break;
-                    case CONSTANT:
-                        fillValues[j] = constantValue;
-                        break;
+            for (int j = 0; j < numFeatures; j++) {
+                if (!Double.isNaN(row[j])) {
+                    columns[j][counts[j]++] = row[j];
                 }
             }
         }
 
+        for (int j = 0; j < numFeatures; j++) {
+            double[] values = columns[j];
+            int n = counts[j];
+            if (n == 0) {
+                // All NaN column - fallback to 0 or constant
+                fillValues[j] = (strategy == Strategy.CONSTANT) ? constantValue : 0.0;
+                continue;
+            }
+            switch (strategy) {
+                case MEAN:
+                    double sum = 0;
+                    for (int i = 0; i < n; i++) sum += values[i];
+                    fillValues[j] = sum / n;
+                    break;
+                case MEDIAN:
+                    double upper = select(values, n, n / 2);
+                    if (n % 2 == 1) {
+                        fillValues[j] = upper;
+                    } else {
+                        // select() left everything below the middle in front of it
+                        double lower = values[0];
+                        for (int i = 1; i < n / 2; i++) lower = Math.max(lower, values[i]);
+                        fillValues[j] = (lower + upper) / 2.0;
+                    }
+                    break;
+                case MOST_FREQUENT:
+                    // Longest run in sorted order; the first (smallest) value wins a tie
+                    sort(values, n);
+                    int best = 0;
+                    int start = 0;
+                    for (int i = 1; i <= n; i++) {
+                        if (i == n || Double.compare(values[i], values[start]) != 0) {
+                            if (i - start > best) {
+                                best = i - start;
+                                fillValues[j] = values[start];
+                            }
+                            start = i;
+                        }
+                    }
+                    break;
+                case CONSTANT:
+                    fillValues[j] = constantValue;
+                    break;
+            }
+        }
+
         fitted = true;
+    }
+
+    /**
+     * Sorts the first n values. Large columns use a radix sort over the bit patterns, which gives the
+     * same order as {@link Arrays#sort} in a fixed number of passes.
+     */
+    private static void sort(double[] values, int n) {
+        if (n < 5000) {
+            Arrays.sort(values, 0, n);
+            return;
+        }
+        long[] keys = new long[n];
+        long[] spare = new long[n];
+        int[][] counts = new int[8][256];
+        for (int i = 0; i < n; i++) {
+            long bits = Double.doubleToLongBits(values[i]);
+            // Reorder the bits so that unsigned order equals numeric order
+            long key = bits ^ (((bits >> 63) >>> 1) | Long.MIN_VALUE);
+            keys[i] = key;
+            for (int b = 0; b < 8; b++) {
+                counts[b][(int) (key >>> (8 * b)) & 255]++;
+            }
+        }
+        for (int b = 0; b < 8; b++) {
+            int shift = 8 * b;
+            int[] count = counts[b];
+            if (count[(int) (keys[0] >>> shift) & 255] == n) {
+                continue; // every value shares this byte
+            }
+            int total = 0;
+            for (int d = 0; d < 256; d++) {
+                int c = count[d];
+                count[d] = total;
+                total += c;
+            }
+            for (int i = 0; i < n; i++) {
+                spare[count[(int) (keys[i] >>> shift) & 255]++] = keys[i];
+            }
+            long[] swap = keys;
+            keys = spare;
+            spare = swap;
+        }
+        for (int i = 0; i < n; i++) {
+            long key = keys[i];
+            values[i] = Double.longBitsToDouble(key < 0 ? key ^ Long.MIN_VALUE : ~key);
+        }
+    }
+
+    /** Quickselect: the k-th smallest of the first n values, without sorting them all. */
+    private static double select(double[] a, int n, int k) {
+        java.util.concurrent.ThreadLocalRandom random = java.util.concurrent.ThreadLocalRandom.current();
+        int low = 0;
+        int high = n - 1;
+        while (low < high) {
+            double pivot = a[low + random.nextInt(high - low + 1)];
+            int less = low, i = low, more = high;
+            while (i <= more) {
+                double v = a[i];
+                if (v < pivot) {
+                    a[i++] = a[less];
+                    a[less++] = v;
+                } else if (v > pivot) {
+                    a[i] = a[more];
+                    a[more--] = v;
+                } else {
+                    i++;
+                }
+            }
+            if (k < less) {
+                high = less - 1;
+            } else if (k > more) {
+                low = more + 1;
+            } else {
+                return pivot;
+            }
+        }
+        return a[k];
     }
 
     @Override

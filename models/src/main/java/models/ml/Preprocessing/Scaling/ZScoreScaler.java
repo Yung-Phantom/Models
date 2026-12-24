@@ -44,6 +44,18 @@ public class ZScoreScaler implements Transformer {
             }
         }
 
+        // A constant column must be detected exactly: rounding in the mean gives it a tiny non-zero std
+        double[] lowest = new double[numFeatures];
+        double[] highest = new double[numFeatures];
+        java.util.Arrays.fill(lowest, Double.POSITIVE_INFINITY);
+        java.util.Arrays.fill(highest, Double.NEGATIVE_INFINITY);
+        for (double[] row : X) {
+            for (int j = 0; j < numFeatures; j++) {
+                if (row[j] < lowest[j]) lowest[j] = row[j];
+                if (row[j] > highest[j]) highest[j] = row[j];
+            }
+        }
+
         // Second pass: compute stds
         for (double[] row : X) {
             for (int j = 0; j < numFeatures; j++) {
@@ -60,6 +72,10 @@ public class ZScoreScaler implements Transformer {
             } else if (counts[j] == 1) {
                 stds[j] = 0.0;
             } else {
+                stds[j] = 0.0;
+            }
+            if (lowest[j] == highest[j]) {
+                means[j] = lowest[j];
                 stds[j] = 0.0;
             }
             // If std is 0 (constant feature), use scale 1
@@ -102,6 +118,32 @@ public class ZScoreScaler implements Transformer {
             } else {
                 result[j] = (val - means[j]) / stds[j];
             }
+        }
+        return result;
+    }
+
+    /** Maps scaled values back to the original units. NaN stays NaN. */
+    public double[] inverseTransform(double[] row) {
+        if (!fitted) {
+            throw new IllegalStateException("Scaler must be fitted before inverseTransform");
+        }
+        if (row == null || row.length != numFeatures) {
+            throw new IllegalArgumentException("Row must have exactly " + numFeatures + " features");
+        }
+        double[] result = new double[numFeatures];
+        for (int j = 0; j < numFeatures; j++) {
+            result[j] = row[j] * stds[j] + means[j];
+        }
+        return result;
+    }
+
+    public double[][] inverseTransform(double[][] X) {
+        if (X == null) {
+            throw new IllegalArgumentException("Input matrix cannot be null");
+        }
+        double[][] result = new double[X.length][];
+        for (int i = 0; i < X.length; i++) {
+            result[i] = inverseTransform(X[i]);
         }
         return result;
     }
