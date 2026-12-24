@@ -149,6 +149,10 @@ public class AbstractSVM {
 
         // Convert weights back to original feature space if normalization was applied
         denormalizeWeights();
+        // A linear model predicts from weights alone; don't keep a data copy per one-vs-rest model
+        if ("linearsvc".equals(this.method)) {
+            this.dataset = null;
+        }
     }
 
     /**
