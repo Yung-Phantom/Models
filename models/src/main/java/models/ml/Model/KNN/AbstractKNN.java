@@ -365,10 +365,43 @@ public class AbstractKNN {
         }
 
         double[][] distances = new double[1][numSamples];
-        for (int i = 0; i < numSamples; i++) {
-            distances[0][i] = distance(row, dataset[i]);
+        if ("euclidean".equals(method)) {
+            squaredDistances(row, distances[0]);
+        } else {
+            for (int i = 0; i < numSamples; i++) {
+                distances[0][i] = distance(row, dataset[i]);
+            }
         }
         return majorityFromDistances(distances[0], k);
+    }
+
+    /** Four training rows per pass, so the processor can overlap the arithmetic. */
+    private void squaredDistances(double[] q, double[] out) {
+        int i = 0;
+        for (; i + 3 < numSamples; i += 4) {
+            double[] a = dataset[i], b = dataset[i + 1], c = dataset[i + 2], d = dataset[i + 3];
+            double sa = 0, sb = 0, sc = 0, sd = 0;
+            for (int j = 0; j < numFeatures; j++) {
+                double v = q[j];
+                double da = v - a[j], db = v - b[j], dc = v - c[j], dd = v - d[j];
+                sa += da * da;
+                sb += db * db;
+                sc += dc * dc;
+                sd += dd * dd;
+            }
+            out[i] = sa;
+            out[i + 1] = sb;
+            out[i + 2] = sc;
+            out[i + 3] = sd;
+        }
+        for (; i < numSamples; i++) {
+            double sum = 0;
+            for (int j = 0; j < numFeatures; j++) {
+                double diff = q[j] - dataset[i][j];
+                sum += diff * diff;
+            }
+            out[i] = sum;
+        }
     }
 
     public int majority(Map<Integer, Double> row, int k) {

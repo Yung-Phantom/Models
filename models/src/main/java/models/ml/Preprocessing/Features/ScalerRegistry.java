@@ -28,6 +28,9 @@ public final class ScalerRegistry {
         Map<String, Object> map = (Map<String, Object>) parsed;
 
         // Detect scaler type by fields
+        if (map.containsKey("components") && map.containsKey("means")) {
+            return models.ml.Preprocessing.Decomposition.PCA.fromJson(json);
+        }
         if (map.containsKey("means") && map.containsKey("stds") && map.containsKey("numFeatures")) {
             return ZScoreScaler.fromJson(json);
         }

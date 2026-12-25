@@ -169,8 +169,25 @@ public class AbstractLinearRegression {
     public double[] fitNormalEquation() {
         double[][] designMatrix = buildDesignMatrix();
 
-        double[][] Xt = transpose(designMatrix);
-        double[][] XtX = multiply(Xt, designMatrix);
+        // One pass over the rows builds X^T X and X^T y; only half is computed since it is symmetric
+        int width = numFeatures + 1;
+        double[][] XtX = new double[width][width];
+        double[] XtY = new double[width];
+        for (int i = 0; i < numSamples; i++) {
+            double[] row = designMatrix[i];
+            for (int a = 0; a < width; a++) {
+                double v = row[a];
+                XtY[a] += v * trainingLabels[i];
+                if (v != 0) {
+                    double[] target = XtX[a];
+                    for (int b = a; b < width; b++)
+                        target[b] += v * row[b];
+                }
+            }
+        }
+        for (int a = 0; a < width; a++)
+            for (int b = 0; b < a; b++)
+                XtX[a][b] = XtX[b][a];
 
         // Add L2 regularization: X^T X + lambda * I (excluding bias term)
         if (lambda > 0) {
@@ -179,17 +196,52 @@ public class AbstractLinearRegression {
             }
         }
 
-        double[][] XtXInv;
-        try {
-            XtXInv = invert(XtX);
-        } catch (ArithmeticException e) {
-            throw new IllegalArgumentException("Normal equation failed: X^T X + lambda*I is singular (collinear features). " +
-                    "Increase lambda, remove collinear features, or use gradient descent.", e);
-        }
-        double[] XtY = multiply(Xt, trainingLabels);
-
-        weights = multiply(XtXInv, XtY);
+        weights = solveSymmetric(XtX, XtY);
         return weights;
+    }
+
+    /**
+     * Cholesky solve of the normal equations. A column that is constant or a combination of earlier
+     * ones adds no information, so its weight is left at zero.
+     */
+    private static double[] solveSymmetric(double[][] a, double[] b) {
+        int n = b.length;
+        double[][] lower = new double[n][n];
+        boolean[] dropped = new boolean[n];
+        for (int j = 0; j < n; j++) {
+            double pivot = a[j][j];
+            for (int k = 0; k < j; k++)
+                pivot -= lower[j][k] * lower[j][k];
+            if (pivot <= 1e-10 * a[j][j] || pivot <= 0) {
+                dropped[j] = true;
+                continue;
+            }
+            lower[j][j] = Math.sqrt(pivot);
+            for (int i = j + 1; i < n; i++) {
+                double sum = a[i][j];
+                for (int k = 0; k < j; k++)
+                    sum -= lower[i][k] * lower[j][k];
+                lower[i][j] = sum / lower[j][j];
+            }
+        }
+        double[] x = new double[n];
+        for (int i = 0; i < n; i++) {
+            if (dropped[i])
+                continue;
+            double sum = b[i];
+            for (int k = 0; k < i; k++)
+                sum -= lower[i][k] * x[k];
+            x[i] = sum / lower[i][i];
+        }
+        for (int i = n - 1; i >= 0; i--) {
+            if (dropped[i])
+                continue;
+            double sum = x[i];
+            for (int k = i + 1; k < n; k++)
+                sum -= lower[k][i] * x[k];
+            x[i] = sum / lower[i][i];
+        }
+        return x;
     }
 
     public double[] fitGradientDescent(double learningRate, int epochs) {

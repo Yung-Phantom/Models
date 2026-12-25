@@ -219,10 +219,7 @@ public class AbstractLogisticRegression {
                     value[i][n++] = e.getValue();
                 }
             } else {
-                index[i] = new int[numFeatures];
-                value[i] = dataset[i];
-                for (int j = 0; j < numFeatures; j++)
-                    index[i][j] = j;
+                value[i] = dataset[i]; // index stays null: column k is feature k
             }
         }
 
@@ -315,9 +312,25 @@ public class AbstractLogisticRegression {
         for (int i = 0; i < numSamples; i++) {
             double max = Double.NEGATIVE_INFINITY;
             for (int c = 0; c < numClasses; c++) {
-                double score = theta[c * width];
-                for (int k = 0; k < index[i].length; k++)
-                    score += theta[c * width + index[i][k] + 1] * value[i][k];
+                double[] x = value[i];
+                int offset = c * width + 1;
+                double score = theta[offset - 1];
+                if (index[i] != null) {
+                    for (int k = 0; k < x.length; k++)
+                        score += theta[offset + index[i][k]] * x[k];
+                } else {
+                    double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+                    int k = 0;
+                    for (; k + 3 < x.length; k += 4) {
+                        s0 += theta[offset + k] * x[k];
+                        s1 += theta[offset + k + 1] * x[k + 1];
+                        s2 += theta[offset + k + 2] * x[k + 2];
+                        s3 += theta[offset + k + 3] * x[k + 3];
+                    }
+                    for (; k < x.length; k++)
+                        s0 += theta[offset + k] * x[k];
+                    score += s0 + s1 + s2 + s3;
+                }
                 scores[c] = score;
                 max = Math.max(max, score);
             }
@@ -329,8 +342,15 @@ public class AbstractLogisticRegression {
             for (int c = 0; c < numClasses; c++) {
                 double error = (Math.exp(scores[c] - max) / sum - (c == label ? 1 : 0)) / numSamples;
                 gradient[c * width] += error;
-                for (int k = 0; k < index[i].length; k++)
-                    gradient[c * width + index[i][k] + 1] += error * value[i][k];
+                double[] x = value[i];
+                int offset = c * width + 1;
+                if (index[i] != null) {
+                    for (int k = 0; k < x.length; k++)
+                        gradient[offset + index[i][k]] += error * x[k];
+                } else {
+                    for (int k = 0; k < x.length; k++)
+                        gradient[offset + k] += error * x[k];
+                }
             }
         }
         loss /= numSamples;

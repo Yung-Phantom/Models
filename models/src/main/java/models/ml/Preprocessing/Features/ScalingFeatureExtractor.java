@@ -76,6 +76,10 @@ public final class ScalingFeatureExtractor<T> implements FeatureExtractor<T> {
 
     @Override
     public int getFeatureSize() {
+        // PCA is the one transformer that changes the number of columns
+        if (scaler instanceof models.ml.Preprocessing.Decomposition.PCA pca) {
+            return pca.getComponents();
+        }
         return child.getFeatureSize();
     }
 

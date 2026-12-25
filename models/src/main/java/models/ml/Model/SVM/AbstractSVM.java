@@ -53,6 +53,10 @@ public class AbstractSVM {
     // Feature normalization for scale-invariant training
     /** One-vs-rest sub-models; non-null only for multi-class (or non 0/1, -1/1) labels. */
     private AbstractSVM[] ovr;
+    /** Kernel models with 3+ classes: one model per pair of classes, plus the rows each was given. */
+    private AbstractSVM[] pairs;
+    private int[][] pairRows;
+    private double[][] pairData;
     /** Lets the one-vs-rest models share one kernel matrix: it depends on the rows, not the labels. */
     private static final ThreadLocal<double[][][]> SHARED_KERNEL = new ThreadLocal<>();
     private double[] classLabels;
@@ -97,6 +101,18 @@ public class AbstractSVM {
             throw new IllegalArgumentException("Degree must be positive.");
         if (coef0 < 0)
             throw new IllegalArgumentException("Coef0 must be non-negative.");
+        if (needsOneVsRest(labels) && "svc".equalsIgnoreCase(method) && classLabels.length > 2) {
+            this.numSamples = dataset.length;
+            this.numFeatures = dataset[0].length;
+            this.method = "svc";
+            this.kernel = kernel.toLowerCase();
+            this.gamma = gamma;
+            this.degree = degree;
+            this.coef0 = coef0;
+            trainPairs(dataset, labels, C, learningRate, epochs);
+            return;
+        }
+
         if (needsOneVsRest(labels)) {
             this.numSamples = dataset.length;
             this.numFeatures = dataset[0].length;
@@ -433,6 +449,9 @@ public class AbstractSVM {
         Arrays.fill(gradient, -1.0);
         long limit = Math.max(100_000L, (long) epochs * numSamples);
         double up = 0, low = 0;
+        double[] diagonal = new double[numSamples];
+        for (int t = 0; t < numSamples; t++)
+            diagonal[t] = K[t][t];
 
         for (long iteration = 0; iteration < limit; iteration++) {
             int i = -1, j = -1;
@@ -449,13 +468,14 @@ public class AbstractSVM {
                 break;
             // Partner: the sample whose joint update lowers the objective the most
             double best = 0;
+            double[] similarI = K[i];
             for (int t = 0; t < numSamples; t++) {
                 if (labels[t] > 0 ? alpha[t] > 0 : alpha[t] < C) {
                     double v = -labels[t] * gradient[t];
                     low = Math.min(low, v);
                     double gap = up - v;
                     if (gap > 0) {
-                        double gain = gap * gap / Math.max(K[i][i] + K[t][t] - 2 * K[i][t], 1e-12);
+                        double gain = gap * gap / Math.max(diagonal[i] + diagonal[t] - 2 * similarI[t], 1e-12);
                         if (gain > best) {
                             best = gain;
                             j = t;
@@ -473,8 +493,10 @@ public class AbstractSVM {
             step = Math.min(step, labels[j] > 0 ? alpha[j] : C - alpha[j]);
             alpha[i] += labels[i] * step;
             alpha[j] -= labels[j] * step;
+            double[] rowI = K[i];
+            double[] rowJ = K[j];
             for (int t = 0; t < numSamples; t++) {
-                gradient[t] += labels[t] * step * (K[t][i] - K[t][j]);
+                gradient[t] += labels[t] * step * (rowI[t] - rowJ[t]);
             }
         }
         bias = Double.isFinite(up) && Double.isFinite(low) ? (up + low) / 2 : 0;
@@ -712,7 +734,79 @@ public class AbstractSVM {
         return scores;
     }
 
+    private void trainPairs(double[][] data, double[] y, double C, double learningRate, int epochs) {
+        int k = classLabels.length;
+        pairData = new double[data.length][];
+        for (int i = 0; i < data.length; i++)
+            pairData[i] = data[i].clone();
+        pairs = new AbstractSVM[k * (k - 1) / 2];
+        pairRows = new int[pairs.length][];
+        int p = 0;
+        for (int a = 0; a < k; a++) {
+            for (int b = a + 1; b < k; b++, p++) {
+                int first = a, second = b;
+                pairRows[p] = java.util.stream.IntStream.range(0, y.length)
+                        .filter(i -> y[i] == classLabels[first] || y[i] == classLabels[second]).toArray();
+                double[][] rows = new double[pairRows[p].length][];
+                double[] signs = new double[pairRows[p].length];
+                for (int i = 0; i < rows.length; i++) {
+                    rows[i] = pairData[pairRows[p][i]];
+                    signs[i] = y[pairRows[p][i]] == classLabels[first] ? 1 : -1;
+                }
+                pairs[p] = new AbstractSVM(rows, signs, C, learningRate, epochs, kernel, "svc", gamma, degree,
+                        coef0);
+                pairs[p].dataset = null; // pairData holds the rows once for every pair
+            }
+        }
+    }
+
+    /** Each pair votes; the margin only breaks ties. A row's similarity is computed once. */
+    private Map<Integer, Double> pairProbabilities(double[] row) {
+        int k = classLabels.length;
+        double[] similarity = new double[pairData.length];
+        boolean[] done = new boolean[pairData.length];
+        boolean rbf = "rbf".equals(kernel);
+        double[] votes = new double[k];
+        double[] margins = new double[k];
+        int p = 0;
+        for (int a = 0; a < k; a++) {
+            for (int b = a + 1; b < k; b++, p++) {
+                AbstractSVM model = pairs[p];
+                double score = model.bias;
+                for (int i = 0; i < model.numSamples; i++) {
+                    if (model.alpha[i] == 0)
+                        continue;
+                    int at = pairRows[p][i];
+                    if (!done[at]) {
+                        double[] x = pairData[at];
+                        if (rbf) {
+                            double distance = 0;
+                            for (int j = 0; j < x.length; j++) {
+                                double diff = x[j] - row[j];
+                                distance += diff * diff;
+                            }
+                            similarity[at] = Math.exp(-gamma * distance);
+                        } else {
+                            similarity[at] = kernel(x, row);
+                        }
+                        done[at] = true;
+                    }
+                    score += model.alpha[i] * model.labels[i] * similarity[at];
+                }
+                votes[score >= 0 ? a : b]++;
+                margins[a] += score;
+                margins[b] -= score;
+            }
+        }
+        Map<Integer, Double> out = new HashMap<>();
+        for (int c = 0; c < k; c++)
+            out.put((int) classLabels[c], votes[c] + 0.5 + margins[c] / (3 * (Math.abs(margins[c]) + 1)));
+        return normalize(out);
+    }
+
     public double predictScore(double[] row) {
+        if (pairs != null)
+            throw new IllegalStateException("Multi-class model has no single score; use probabilities()");
         if (ovr != null)
             throw new IllegalStateException("Multi-class model has one score per class; use probabilities()");
         if ("svc".equalsIgnoreCase(this.method)) {
@@ -754,7 +848,7 @@ public class AbstractSVM {
 
         if (row.length != numFeatures)
             throw new IllegalArgumentException("Row must have exactly " + numFeatures + " features.");
-        if (ovr != null)
+        if (ovr != null || pairs != null)
             return (int) best(probabilities(row));
         int raw = predictScore(row) >= 0 ? 1 : -1;
         return restoreLabel(raw);
@@ -762,6 +856,8 @@ public class AbstractSVM {
 
     /** Sigmoid-squashed scores keyed by the original labels (not calibrated probabilities). */
     public Map<Integer, Double> probabilities(double[] row) {
+        if (pairs != null)
+            return pairProbabilities(row);
         Map<Integer, Double> out = new HashMap<>();
         if (ovr == null)
             return binaryProbabilities(predictScore(row));

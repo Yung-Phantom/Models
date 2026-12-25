@@ -5,13 +5,18 @@ import java.sql.SQLException;
 import java.util.Arrays;
 import java.util.Map;
 import java.awt.image.BufferedImage;
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+import java.io.FileNotFoundException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Random;
 import java.util.function.Supplier;
+import java.util.zip.GZIPInputStream;
+
 import javax.imageio.ImageIO;
 import javax.sound.sampled.AudioFileFormat;
 import javax.sound.sampled.AudioFormat;
@@ -67,13 +72,17 @@ import models.ml.Preprocessing.Text.TFIDF.TFIDF;
 import models.ml.Preprocessing.Audio.Framing;
 import models.ml.Preprocessing.Text.NgramGenerator.NgramGenerator;
 import models.ml.Model.Selection.CrossValidator;
+import models.ml.Model.Tree.DecisionTree;
+import models.ml.Model.Tree.GradientBoosting;
+import models.ml.Preprocessing.Decomposition.PCA;
+import models.ml.Model.Tree.RandomForest;
 import models.ml.DatasetHandler.parsers.TextDatasetLoader;
 import models.ml.Preprocessing.Text.DocToVec.Doc2Vec;
 import models.ml.Preprocessing.Image.ImageData;
 import models.ml.Preprocessing.Image.ChannelMode;
 import models.ml.DatasetHandler.parsers.TableParser;
 import models.ml.Model.Model;
-
+import models.ml.Model.Cluster.KMeans;
 import models.ml.DatasetHandler.DatasetLoader;
 import models.ml.DatasetHandler.helpers.DatasetConfig;
 import models.ml.DatasetHandler.helpers.DatasetSplit;
@@ -81,6 +90,9 @@ import models.ml.DatasetHandler.helpers.DatasetSplit;
 import models.ml.Model.LogisticRegression.LogisticRegression;
 import models.ml.Model.LinearRegression.LinearRegression;
 import models.ml.Model.NaiveBayes.NaiveBayes;
+import models.ml.Model.NeuralNetwork.CNN;
+import models.ml.Model.NeuralNetwork.NeuralNetwork;
+import models.ml.Model.NeuralNetwork.RNN;
 import models.ml.Model.KNN.KNN;
 import models.ml.Model.SVM.SVM;
 
@@ -118,6 +130,16 @@ public class App {
 
         private static final String WINE_PATH = "Datasets/winequality-red.csv";
 
+        private static final String FASHION_PATH = "Datasets/Fashion-MNIST/";
+
+        private static final String TRAIN_IMAGES_FILE = "train-images-idx3-ubyte";
+        private static final String TRAIN_LABELS_FILE = "train-labels-idx1-ubyte";
+        private static final String TEST_IMAGES_FILE = "t10k-images-idx3-ubyte";
+        private static final String TEST_LABELS_FILE = "t10k-labels-idx1-ubyte";
+        private static final String FASHION_MODEL_FILE = "fashion-cnn.model";
+        private static final int IDX_IMAGE_MAGIC = 2051;
+        private static final int IDX_LABEL_MAGIC = 2049;
+
         private static final String[] CLASSIFICATION_METRICS = {
                         "accuracy", "precision", "recall"
         };
@@ -151,6 +173,12 @@ public class App {
                         check("dataset demo", App::runDatasetDemo);
                 } else {
                         System.out.println("SKIP  dataset demo: " + DATASET_PATH + " or " + WINE_PATH + " not found");
+                }
+
+                if (Files.isDirectory(Path.of(FASHION_PATH))) {
+                        check("Fashion-MNIST CNN", () -> NNmain(args));
+                } else {
+                        System.out.println("SKIP  Fashion-MNIST CNN: " + FASHION_PATH + " not found");
                 }
 
                 System.out.println("\n" + passed + " passed, " + failed + " failed");
@@ -583,6 +611,8 @@ public class App {
         private static void checkAllClasses() throws Exception {
                 Path dir = Files.createTempDirectory("ml-check");
                 checkModels(dir);
+                checkTreesAndClusters(dir);
+                checkBoostingAndPca(dir);
                 checkScalingAndFeatures();
                 checkText();
                 checkImageAndAudio(dir);
@@ -630,6 +660,226 @@ public class App {
 
                 check("Metrics", () -> expect(close(Metrics.accuracy(new int[] { 1, 0 }, new int[] { 1, 1 }), 0.5),
                                 "accuracy"));
+        }
+
+        private static void checkBoostingAndPca(Path dir) {
+                check("GradientBoosting classification, save/load", () -> {
+                        GradientBoosting model = new GradientBoosting();
+                        model.fit(X, Y);
+                        double accuracy = model.evaluate(X, Y, new String[] { "accuracy" }).get("accuracy");
+                        expect(accuracy > 0.9, "accuracy " + accuracy);
+                        String file = dir.resolve("boosting.model").toString();
+                        model.save(file);
+                        GradientBoosting loaded = new GradientBoosting();
+                        loaded.load(file);
+                        for (double[] row : X) {
+                                expect(loaded.predict(row) == model.predict(row), "reload differs");
+                        }
+                });
+
+                check("GradientBoosting regression", () -> {
+                        GradientBoosting model = GradientBoosting.regressor(200, 0.1, 2, 1);
+                        model.fit(new double[][] { { 1 }, { 2 }, { 3 }, { 4 } }, new double[] { 2, 4, 6, 8 });
+                        expect(Math.abs(model.predict(new double[] { 3 }) - 6) < 0.01, "expected 6");
+                });
+
+                check("PCA and ScalerRegistry", () -> {
+                        double[][] diagonal = { { 1, 1 }, { 2, 2 }, { 3, 3 }, { 4, 4 } };
+                        PCA pca = new PCA(1);
+                        double[][] reduced = pca.fitTransform(diagonal);
+                        expect(close(pca.getExplainedVarianceRatio()[0], 1), "explained variance");
+                        expect(close(pca.inverseTransform(reduced[2])[1], 3), "inverse transform");
+                        expect(Arrays.equals(ScalerRegistry.fromJson(pca.toJson()).transform(diagonal[0]), reduced[0]),
+                                        "reload differs");
+                });
+        }
+
+        private static void checkTreesAndClusters(Path dir) {
+                Map<String, Supplier<Model>> models = new LinkedHashMap<>();
+                models.put("DecisionTree", () -> new DecisionTree());
+                models.put("RandomForest", () -> new RandomForest());
+                models.put("NeuralNetwork",
+                                () -> new NeuralNetwork(new int[] { 16 }, 0.02, 300, 4, 0.0001, 42));
+
+                models.forEach((name, factory) -> check(name + " fit, accuracy, save/load", () -> {
+                        Model model = factory.get();
+                        model.fit(X, Y, X, Y);
+                        double accuracy = model.evaluate(new String[] { "accuracy" }).get("accuracy");
+                        expect(accuracy > 0.9, "accuracy " + accuracy);
+                        String file = dir.resolve(name + ".model").toString();
+                        model.save(file);
+                        Model loaded = factory.get();
+                        loaded.load(file);
+                        for (double[] row : X) {
+                                expect(loaded.predict(row) == model.predict(row), "reload differs");
+                        }
+                }));
+
+                check("neural network regression", () -> {
+                        double[][] x = { { -1 }, { -0.5 }, { 0.5 }, { 1 } };
+                        NeuralNetwork net = NeuralNetwork.regressor(new int[] { 16 }, 0.01, 2000, 4, 0, 42);
+                        net.fit(x, new double[] { -2, -1, 1, 2 });
+                        double value = net.predict(new double[] { 0.75 });
+                        expect(Math.abs(value - 1.5) < 0.3, "predicted " + value);
+                });
+
+                check("CNN tells vertical from horizontal lines, save/load", () -> {
+                        double[][] images = new double[12][36];
+                        double[] kinds = new double[12];
+                        for (int i = 0; i < 12; i++) {
+                                kinds[i] = i % 2;
+                                for (int k = 0; k < 6; k++) {
+                                        images[i][i % 2 == 0 ? k * 6 + i / 2 : (i / 2) * 6 + k] = 1;
+                                }
+                        }
+                        checkNetwork(dir.resolve("cnn.model"), new CNN(6, 6, 1), new CNN(6, 6, 1), images, kinds);
+                });
+
+                check("RNN tells rising from falling sequences, save/load", () -> {
+                        double[][] sequences = new double[12][6];
+                        double[] kinds = new double[12];
+                        for (int i = 0; i < 12; i++) {
+                                kinds[i] = i % 2;
+                                for (int t = 0; t < 6; t++) {
+                                        sequences[i][t] = (i % 2 == 0 ? t : 5 - t) / 5.0 + 0.02 * (i / 2);
+                                }
+                        }
+                        checkNetwork(dir.resolve("rnn.model"), new RNN(1), new RNN(1), sequences, kinds);
+                });
+
+                check("tree regression", () -> {
+                        double[][] x = { { 1 }, { 2 }, { 8 }, { 9 } };
+                        DecisionTree tree = DecisionTree.regressor(1, 1);
+                        tree.fit(x, new double[] { 2, 4, 20, 22 });
+                        expect(close(tree.predict(new double[] { 1.5 }), 3), "leaf mean");
+                });
+
+                check("KMeans", () -> {
+                        KMeans kmeans = new KMeans(3);
+                        kmeans.fit(X);
+                        for (int i = 0; i < X.length; i++) {
+                                expect(kmeans.predict(X[i]) == kmeans.predict(X[i / 4 * 4]), "groups split");
+                        }
+                        String file = dir.resolve("kmeans.model").toString();
+                        kmeans.save(file);
+                        KMeans loaded = new KMeans(3);
+                        loaded.load(file);
+                        expect(loaded.predict(X[0]) == kmeans.predict(X[0]), "reload differs");
+                });
+        }
+
+        private static void checkNetwork(Path file, Model model, Model loaded, double[][] x, double[] y) {
+                model.fit(x, y);
+                double accuracy = model.evaluate(x, y, new String[] { "accuracy" }).get("accuracy");
+                expect(accuracy > 0.9, "accuracy " + accuracy);
+                model.save(file.toString());
+                loaded.load(file.toString());
+                for (double[] row : x) {
+                        expect(loaded.predict(row) == model.predict(row), "reload differs");
+                }
+        }
+
+        private record FashionDataset(double[][] trainX, double[] trainY, double[][] testX, double[] testY) {
+        }
+
+        public static void NNmain(String[] args) throws IOException {
+                int trainLimit = parseIntArg(args, 0, 60_000);
+                int epochs = parseIntArg(args, 1, 8);
+
+                FashionDataset data = loadFashionDataset(trainLimit, 10_000);
+                CNN cnn = createFashionCnn(epochs);
+
+                trainFashionCnn(cnn, data.trainX(), data.trainY());
+                evaluateFashionCnn(cnn, data.testX(), data.testY());
+                saveFashionCnn(cnn, FASHION_MODEL_FILE);
+        }
+
+        private static int parseIntArg(String[] args, int index, int defaultValue) {
+                return args.length > index ? Integer.parseInt(args[index]) : defaultValue;
+        }
+
+        private static FashionDataset loadFashionDataset(int trainLimit, int testLimit) throws IOException {
+                double[][] trainX = images(TRAIN_IMAGES_FILE, trainLimit);
+                double[] trainY = labels(TRAIN_LABELS_FILE, trainX.length);
+                double[][] testX = images(TEST_IMAGES_FILE, testLimit);
+                double[] testY = labels(TEST_LABELS_FILE, testX.length);
+                System.out.println("Training on " + trainX.length + " images, testing on " + testX.length);
+                return new FashionDataset(trainX, trainY, testX, testY);
+        }
+
+        private static CNN createFashionCnn(int epochs) {
+                return new CNN(28, 28, 1, new int[] { 8, 16 }, 64, 0.003, epochs, 32, 42);
+        }
+
+        private static void trainFashionCnn(CNN cnn, double[][] trainX, double[] trainY) {
+                long start = System.nanoTime();
+                cnn.fit(trainX, trainY);
+                System.out.printf("Training took %.0f s, final loss %.3f%n",
+                                (System.nanoTime() - start) / 1e9, cnn.getLoss());
+        }
+
+        private static void evaluateFashionCnn(CNN cnn, double[][] testX, double[] testY) {
+                double accuracy = cnn.evaluate(testX, testY, new String[] { "accuracy" }).get("accuracy");
+                System.out.printf("Test accuracy: %.2f%%%n", 100 * accuracy);
+        }
+
+        private static void saveFashionCnn(CNN cnn, String modelFile) {
+                cnn.save(modelFile);
+                System.out.println("Saved " + modelFile);
+        }
+
+        /** Reads an IDX image file; pixels are scaled to [0, 1]. */
+        private static double[][] images(String name, int limit) throws IOException {
+                try (DataInputStream in = open(name, IDX_IMAGE_MAGIC)) {
+                        int n = Math.min(in.readInt(), limit);
+                        int pixels = in.readInt() * in.readInt();
+                        double[][] out = new double[n][pixels];
+                        byte[] raw = new byte[pixels];
+                        for (int i = 0; i < n; i++) {
+                                in.readFully(raw);
+                                for (int p = 0; p < pixels; p++) {
+                                        out[i][p] = (raw[p] & 255) / 255.0;
+                                }
+                        }
+                        return out;
+                }
+        }
+
+        private static double[] labels(String name, int limit) throws IOException {
+                try (DataInputStream in = open(name, IDX_LABEL_MAGIC)) {
+                        double[] out = new double[Math.min(in.readInt(), limit)];
+                        for (int i = 0; i < out.length; i++) {
+                                out[i] = in.readUnsignedByte();
+                        }
+                        return out;
+                }
+        }
+
+        private static Path resolveFashionFile(String name) throws FileNotFoundException {
+                Path baseDir = Path.of(FASHION_PATH);
+                Path file = baseDir.resolve(name);
+                if (Files.exists(file)) {
+                        return file;
+                }
+                Path gzipFile = baseDir.resolve(name + ".gz");
+                if (Files.exists(gzipFile)) {
+                        return gzipFile;
+                }
+                throw new FileNotFoundException(file.toAbsolutePath() + " is missing; download it first");
+        }
+
+        private static DataInputStream open(String name, int magic) throws IOException {
+                Path file = resolveFashionFile(name);
+                BufferedInputStream buffered = new BufferedInputStream(Files.newInputStream(file));
+                DataInputStream in = new DataInputStream(
+                                file.getFileName().toString().endsWith(".gz")
+                                                ? new GZIPInputStream(buffered)
+                                                : buffered);
+                if (in.readInt() != magic) {
+                        in.close();
+                        throw new IOException("Not the expected IDX file: " + file);
+                }
+                return in;
         }
 
         private static void checkScalingAndFeatures() {
@@ -740,8 +990,7 @@ public class App {
                         expect(AudioDecoder.decode(sounds.resolve("a.wav")).length() == 2048, "decode");
                         expect(AudioOps.resample(audio, 4000).length() == 1024, "resample");
                         double[] frame = Framing.frames(audio.getSamples(), 256, 128).get(0);
-                        expect(Fft.magnitudeSpectrum(Windows.apply(frame, Windows.hann(256)), 256).length == 129,
-                                        "fft");
+                        expect(Fft.magnitudeSpectrum(Windows.apply(frame, Windows.hann(256)), 256).length == 129, "fft");
                         expect(close(MelMath.melToHz(MelMath.hzToMel(1000)), 1000), "mel");
                         expect(close(FrameStats.mean(new double[] { 1, 3 }), 2), "stats");
 
@@ -780,8 +1029,7 @@ public class App {
                         expect(TableParser.parseDouble(" 2.5 ") == 2.5, "number");
                 });
 
-                // Reading a database needs the SQLite JDBC driver, so only the query quoting is
-                // checked
+                // Reading a database needs the SQLite JDBC driver, so only the query quoting is checked
                 check("SqliteLoader quoting", () -> expect(
                                 SqliteLoader.quoteIdentifier("a\"b").equals("\"a\"\"b\""), "quoting"));
         }
@@ -792,8 +1040,7 @@ public class App {
                         pipeline.fit(TEXTS, LABELS);
                         PipelineIO.save(pipeline, dir.resolve("text-pipeline"));
                         TextPipeline loaded = PipelineIO.loadTextPipeline(
-                                        dir.resolve("text-pipeline"), TfidfVectorizer::fromJson,
-                                        () -> new NaiveBayes());
+                                        dir.resolve("text-pipeline"), TfidfVectorizer::fromJson, () -> new NaiveBayes());
                         expect(loaded.predictAll(TEXTS).equals(pipeline.predictAll(TEXTS)), "reload differs");
                 });
 

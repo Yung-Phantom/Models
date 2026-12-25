@@ -187,6 +187,47 @@ public class AbstractNaiveBayes {
         }
     }
 
+    private double[][] logNormaliser; // gaussian: -0.5*log(2*pi*var) summed per class
+    private double[] gaussianConstant;
+
+    /** Most probable class, without the cost of turning scores into probabilities. */
+    public int predictClass(double[] x) {
+        if (sparse)
+            throw new IllegalStateException("Dense query in sparse model.");
+        if (!(method.equals("gaussian") || method.equals("g"))) {
+            return Collections.max(logPosteriorsDense(x).entrySet(), Map.Entry.comparingByValue()).getKey();
+        }
+        if (gaussianConstant == null) {
+            double[] constant = new double[classes.length];
+            double[][] inverse = new double[classes.length][numFeatures];
+            for (int i = 0; i < classes.length; i++) {
+                double[] var = variances.get(classes[i]);
+                constant[i] = logPriors[i];
+                for (int j = 0; j < numFeatures; j++) {
+                    constant[i] -= 0.5 * Math.log(2 * Math.PI * var[j]);
+                    inverse[i][j] = 0.5 / var[j];
+                }
+            }
+            logNormaliser = inverse;
+            gaussianConstant = constant;
+        }
+        int best = classes[0];
+        double highest = Double.NEGATIVE_INFINITY;
+        for (int i = 0; i < classes.length; i++) {
+            double[] mean = means.get(classes[i]);
+            double score = gaussianConstant[i];
+            for (int j = 0; j < numFeatures; j++) {
+                double d = x[j] - mean[j];
+                score -= d * d * logNormaliser[i][j];
+            }
+            if (score > highest) {
+                highest = score;
+                best = classes[i];
+            }
+        }
+        return best;
+    }
+
     public Map<Integer, Double> computeProbabilities(double[] x) {
         if (sparse)
             throw new IllegalStateException("Dense query in sparse model.");

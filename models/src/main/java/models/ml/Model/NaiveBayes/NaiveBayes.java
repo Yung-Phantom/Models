@@ -383,8 +383,7 @@ public class NaiveBayes extends Model {
             throw new IllegalArgumentException("Row cannot be null");
         if (row.length != nb.numFeatures)
             throw new IllegalArgumentException("Row must have exactly " + nb.numFeatures + " features");
-        Map<Integer, Double> probs = nb.computeProbabilities(row);
-        return getMaxProbabilityClass(probs);
+        return nb.predictClass(row);
     }
 
     @Override
