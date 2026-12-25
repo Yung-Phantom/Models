@@ -348,6 +348,9 @@ public class AbstractKNN {
         return out;
     }
 
+    /** When true, closer neighbours get larger votes (1 / distance). */
+    public boolean distanceWeighted;
+
     public int majority(double[] row, int k) {
         if (sparse) {
             throw new IllegalStateException("Dense prediction called in sparse mode");
@@ -372,7 +375,7 @@ public class AbstractKNN {
                 distances[0][i] = distance(row, dataset[i]);
             }
         }
-        return majorityFromDistances(distances[0], k);
+        return majorityFromDistances(distances[0], k, "euclidean".equals(method));
     }
 
     /** Four training rows per pass, so the processor can overlap the arithmetic. */
@@ -427,10 +430,10 @@ public class AbstractKNN {
         for (int i = 0; i < numSamples; i++) {
             distances[0][i] = distance(row, sparseDataset.get(i));
         }
-        return majorityFromDistances(distances[0], k);
+        return majorityFromDistances(distances[0], k, false);
     }
 
-    private int majorityFromDistances(double[] distances, int k) {
+    private int majorityFromDistances(double[] distances, int k, boolean squared) {
         // Keep only the k closest, in order; equal distances keep the lower index first
         int size = Math.min(k, numSamples);
         int[] indices = new int[Math.max(size, 0)];
@@ -446,14 +449,21 @@ public class AbstractKNN {
             indices[at] = i;
         }
 
-        Map<Integer, Integer> counts = new LinkedHashMap<>(); // nearest label first, so it wins ties
-        for (int i = 0; i < Math.min(k, numSamples); i++) {
+        // With distance weighting, exact matches outvote everything else
+        boolean exact = distanceWeighted && size > 0 && distances[indices[0]] == 0;
+        Map<Integer, Double> votes = new LinkedHashMap<>(); // nearest label first, so it wins ties
+        for (int i = 0; i < size; i++) {
             int idx = indices[i];
-            int label = (int) trainingLabels[idx];
-            counts.put(label, counts.getOrDefault(label, 0) + 1);
+            double weight = 1;
+            if (exact) {
+                weight = distances[idx] == 0 ? 1 : 0;
+            } else if (distanceWeighted) {
+                weight = 1 / (squared ? Math.sqrt(distances[idx]) : distances[idx]);
+            }
+            votes.merge((int) trainingLabels[idx], weight, Double::sum);
         }
 
-        return counts.entrySet().stream()
+        return votes.entrySet().stream()
                 .max(Map.Entry.comparingByValue())
                 .get()
                 .getKey();

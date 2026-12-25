@@ -5,6 +5,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.util.Comparator;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -51,7 +52,183 @@ public class KNN extends Model {
     private static final String DEFAULT_SPARSE_METHOD = "cosine";
 
     public String method;
+    /** How much each neighbour's vote counts. */
+    public enum Weights {
+        UNIFORM, DISTANCE
+    }
+
+    /** How k is chosen. */
+    public enum KSelection {
+        /** The k you set. */
+        FIXED,
+        /** n^(4 / (d + 4)) with d the number of columns. */
+        AMBIENT_DIMENSION,
+        /** n^(4 / (d + 4)) with d estimated from how the data is spread. */
+        INTRINSIC_DIMENSION,
+        /** The k from 1 to 50 with the best leave-one-out accuracy. */
+        CROSS_VALIDATION
+    }
+
+    private static final int SAMPLE = 1000;
+
     private int k;
+    private Weights weights = Weights.UNIFORM;
+    private KSelection selection = KSelection.FIXED;
+    private AbstractKNN preparedFor; // the data k was last chosen for
+
+    /** Uses this k. */
+    public KNN setK(int k) {
+        if (k < 1) {
+            throw new IllegalArgumentException("k must be at least 1");
+        }
+        this.k = k;
+        this.selection = KSelection.FIXED;
+        return this;
+    }
+
+    public KNN setWeights(Weights weights) {
+        if (weights == null) {
+            throw new IllegalArgumentException("weights cannot be null");
+        }
+        this.weights = weights;
+        this.preparedFor = null;
+        return this;
+    }
+
+    /** Chooses k from the training data instead of a fixed number. */
+    public KNN setKSelection(KSelection selection) {
+        if (selection == null) {
+            throw new IllegalArgumentException("selection cannot be null");
+        }
+        this.selection = selection;
+        this.preparedFor = null;
+        return this;
+    }
+
+    /** The k in use, choosing it first if a selection rule is set. */
+    public int getK() {
+        prepare();
+        return k;
+    }
+
+    private void prepare() {
+        if (knn == null) {
+            return;
+        }
+        knn.distanceWeighted = weights == Weights.DISTANCE;
+        if (selection == KSelection.FIXED || preparedFor == knn) {
+            return;
+        }
+        int n = knn.numSamples;
+        if (selection == KSelection.CROSS_VALIDATION) {
+            k = bestByLeaveOneOut();
+        } else {
+            double d = selection == KSelection.AMBIENT_DIMENSION ? knn.numFeatures : intrinsicDimension();
+            k = (int) Math.max(1, Math.min(n, Math.round(Math.pow(n, 4 / (d + 4)))));
+        }
+        preparedFor = knn;
+    }
+
+    /** Distance between two training rows, as a true metric. */
+    private double between(int a, int b) {
+        double d = sparse
+                ? knn.distance(sparseTrainingDataset.get(a), sparseTrainingDataset.get(b))
+                : knn.distance(denseTrainingDataset[a], denseTrainingDataset[b]);
+        // 1 - cosine is not a metric; its square root (up to a constant) is
+        return "cosine".equals(method) ? Math.sqrt(Math.max(0, d)) : d;
+    }
+
+    /** Evenly spread row numbers, at most SAMPLE of them. */
+    private int[] sample() {
+        int n = knn.numSamples;
+        int[] rows = new int[Math.min(n, SAMPLE)];
+        for (int i = 0; i < rows.length; i++) {
+            rows[i] = (int) ((long) i * n / rows.length);
+        }
+        return rows;
+    }
+
+    /**
+     * Estimated dimension of the surface the training rows lie near (the TwoNN method: compares each
+     * row's distance to its nearest and second nearest neighbour).
+     */
+    public double intrinsicDimension() {
+        if (knn == null || knn.numSamples < 3) {
+            throw new IllegalStateException("Fit on at least 3 rows first");
+        }
+        double sum = 0;
+        int used = 0;
+        for (int row : sample()) {
+            double first = Double.POSITIVE_INFINITY;
+            double second = Double.POSITIVE_INFINITY;
+            for (int i = 0; i < knn.numSamples; i++) {
+                double d = between(row, i);
+                if (i == row || d == 0) {
+                    continue; // duplicates say nothing about the shape
+                }
+                if (d < first) {
+                    second = first;
+                    first = d;
+                } else if (d < second) {
+                    second = d;
+                }
+            }
+            if (second < Double.POSITIVE_INFINITY) {
+                sum += Math.log(second / first);
+                used++;
+            }
+        }
+        return sum > 0 ? used / sum : knn.numFeatures;
+    }
+
+    /** Each sampled row is predicted from all the others; one neighbour search scores every k. */
+    private int bestByLeaveOneOut() {
+        int n = knn.numSamples;
+        int largest = Math.min(50, n - 1);
+        if (largest < 1) {
+            return 1;
+        }
+        int[] correct = new int[largest + 1];
+        for (int row : sample()) {
+            double[] distance = new double[n];
+            Integer[] order = new Integer[n];
+            for (int i = 0; i < n; i++) {
+                distance[i] = i == row ? Double.POSITIVE_INFINITY : between(row, i);
+                order[i] = i;
+            }
+            Arrays.sort(order, Comparator.comparingDouble(i -> distance[i]));
+            Map<Integer, Double> votes = new HashMap<>();
+            int leader = 0;
+            double most = 0;
+            boolean exact = weights == Weights.DISTANCE && distance[order[0]] == 0;
+            for (int size = 1; size <= largest; size++) {
+                int i = order[size - 1];
+                double weight = 1;
+                if (exact) {
+                    weight = distance[i] == 0 ? 1 : 0;
+                } else if (weights == Weights.DISTANCE) {
+                    // between() returns a square root for cosine; vote with the model's own distance
+                    weight = 1 / ("cosine".equals(method) ? distance[i] * distance[i] : distance[i]);
+                }
+                int label = (int) trainingLabels[i];
+                double total = votes.merge(label, weight, Double::sum);
+                if (total > most) { // on a tie the nearer class keeps the lead
+                    most = total;
+                    leader = label;
+                }
+                if (leader == (int) trainingLabels[row]) {
+                    correct[size]++;
+                }
+            }
+        }
+        int best = 1;
+        for (int size = 2; size <= largest; size++) {
+            if (correct[size] > correct[best]) {
+                best = size;
+            }
+        }
+        return best;
+    }
     public int p;
     private AbstractKNN knn;
 
@@ -123,6 +300,7 @@ public class KNN extends Model {
 
     public void fit(double[][] trainingDataset, int k, int p) {
         this.k = k;
+        this.selection = KSelection.FIXED; // an explicit k wins
         this.p = p;
         this.fit(trainingDataset);
     }
@@ -134,6 +312,7 @@ public class KNN extends Model {
 
     public void fit(double[][] trainingDataset, int k, int p, String method) {
         this.k = k;
+        this.selection = KSelection.FIXED; // an explicit k wins
         this.p = p;
         this.method = method;
         this.fit(trainingDataset);
@@ -156,6 +335,7 @@ public class KNN extends Model {
 
     public void fit(double[][] trainingDataset, double[] trainingLabels, int k, int p) {
         this.k = k;
+        this.selection = KSelection.FIXED; // an explicit k wins
         this.p = p;
         this.fit(trainingDataset, trainingLabels);
     }
@@ -167,6 +347,7 @@ public class KNN extends Model {
 
     public void fit(double[][] trainingDataset, double[] trainingLabels, int k, int p, String method) {
         this.k = k;
+        this.selection = KSelection.FIXED; // an explicit k wins
         this.p = p;
         this.method = method;
         this.fit(trainingDataset, trainingLabels);
@@ -191,6 +372,7 @@ public class KNN extends Model {
 
     public void fit(double[][] trainingDataset, double[][] testDataset, int k, int p) {
         this.k = k;
+        this.selection = KSelection.FIXED; // an explicit k wins
         this.p = p;
         this.fit(trainingDataset, testDataset);
     }
@@ -202,6 +384,7 @@ public class KNN extends Model {
 
     public void fit(double[][] trainingDataset, double[][] testDataset, int k, int p, String method) {
         this.k = k;
+        this.selection = KSelection.FIXED; // an explicit k wins
         this.p = p;
         this.method = method;
         this.fit(trainingDataset, testDataset);
@@ -233,6 +416,7 @@ public class KNN extends Model {
     public void fit(double[][] trainingDataset, double[] trainingLabels, double[][] testDataset, double[] testLabels,
             int k, int p) {
         this.k = k;
+        this.selection = KSelection.FIXED; // an explicit k wins
         this.p = p;
         this.fit(trainingDataset, trainingLabels, testDataset, testLabels);
     }
@@ -246,6 +430,7 @@ public class KNN extends Model {
     public void fit(double[][] trainingDataset, double[] trainingLabels, double[][] testDataset, double[] testLabels,
             int k, int p, String method) {
         this.k = k;
+        this.selection = KSelection.FIXED; // an explicit k wins
         this.p = p;
         this.method = method;
         this.fit(trainingDataset, trainingLabels, testDataset, testLabels);
@@ -264,6 +449,7 @@ public class KNN extends Model {
 
     public void fit(List<Map<Integer, Double>> trainingDataset, int k, int p) {
         this.k = k;
+        this.selection = KSelection.FIXED; // an explicit k wins
         this.p = p;
         this.fit(trainingDataset);
     }
@@ -275,6 +461,7 @@ public class KNN extends Model {
 
     public void fit(List<Map<Integer, Double>> trainingDataset, int k, int p, String method) {
         this.k = k;
+        this.selection = KSelection.FIXED; // an explicit k wins
         this.p = p;
         this.method = method;
         this.fit(trainingDataset);
@@ -294,6 +481,7 @@ public class KNN extends Model {
 
     public void fit(List<Map<Integer, Double>> trainingDataset, double[] trainingLabels, int k, int p) {
         this.k = k;
+        this.selection = KSelection.FIXED; // an explicit k wins
         this.p = p;
         this.fit(trainingDataset, trainingLabels);
     }
@@ -305,6 +493,7 @@ public class KNN extends Model {
 
     public void fit(List<Map<Integer, Double>> trainingDataset, double[] trainingLabels, int k, int p, String method) {
         this.k = k;
+        this.selection = KSelection.FIXED; // an explicit k wins
         this.p = p;
         this.method = method;
         this.fit(trainingDataset, trainingLabels);
@@ -324,6 +513,7 @@ public class KNN extends Model {
 
     public void fit(List<Map<Integer, Double>> trainingDataset, List<Map<Integer, Double>> testDataset, int k, int p) {
         this.k = k;
+        this.selection = KSelection.FIXED; // an explicit k wins
         this.p = p;
         this.fit(trainingDataset, testDataset);
     }
@@ -336,6 +526,7 @@ public class KNN extends Model {
     public void fit(List<Map<Integer, Double>> trainingDataset,
             List<Map<Integer, Double>> testDataset, int k, int p, String method) {
         this.k = k;
+        this.selection = KSelection.FIXED; // an explicit k wins
         this.p = p;
         this.method = method;
         this.fit(trainingDataset, testDataset);
@@ -359,6 +550,7 @@ public class KNN extends Model {
     public void fit(List<Map<Integer, Double>> trainingDataset, double[] trainingLabels,
             List<Map<Integer, Double>> testDataset, double[] testLabels, int k, int p) {
         this.k = k;
+        this.selection = KSelection.FIXED; // an explicit k wins
         this.p = p;
         this.fit(trainingDataset, trainingLabels, testDataset, testLabels);
     }
@@ -372,6 +564,7 @@ public class KNN extends Model {
     public void fit(List<Map<Integer, Double>> trainingDataset, double[] trainingLabels,
             List<Map<Integer, Double>> testDataset, double[] testLabels, int k, int p, String method) {
         this.k = k;
+        this.selection = KSelection.FIXED; // an explicit k wins
         this.p = p;
         this.method = method;
         this.fit(trainingDataset, trainingLabels, testDataset, testLabels);
@@ -429,6 +622,7 @@ public class KNN extends Model {
         if (row.length != knn.numFeatures) {
             throw new IllegalArgumentException("Row must have exactly " + knn.numFeatures + " features");
         }
+        prepare();
         return knn.majority(row, k);
     }
 
@@ -441,6 +635,7 @@ public class KNN extends Model {
         if (row == null) {
             throw new IllegalArgumentException("Row cannot be null");
         }
+        prepare();
         return knn.majority(row, k);
     }
 
@@ -526,6 +721,7 @@ public class KNN extends Model {
     public void save(String filename) {
         try (ObjectOutputStream oos = new ObjectOutputStream(new FileOutputStream(filename))) {
             // Save core parameters
+            prepare();
             oos.writeObject(this.k);
             oos.writeObject(this.p);
             oos.writeObject(this.method);
@@ -541,6 +737,8 @@ public class KNN extends Model {
             }
             oos.writeObject(this.trainingLabels);
             oos.writeObject(this.testLabels);
+            oos.writeObject(this.weights);
+            oos.writeObject(this.selection);
         } catch (IOException e) {
             throw new RuntimeException("Error saving KNN model: " + e.getMessage(), e);
         }
@@ -566,8 +764,16 @@ public class KNN extends Model {
             }
             this.trainingLabels = (double[]) ois.readObject();
             this.testLabels = (double[]) ois.readObject();
+            try {
+                this.weights = (Weights) ois.readObject();
+                this.selection = (KSelection) ois.readObject();
+            } catch (java.io.EOFException olderFile) {
+                this.weights = Weights.UNIFORM;
+                this.selection = KSelection.FIXED;
+            }
 
             refresh();
+            this.preparedFor = this.knn;
         } catch (IOException | ClassNotFoundException e) {
             throw new RuntimeException("Error loading KNN model: " + e.getMessage(), e);
         }
@@ -635,6 +841,7 @@ public class KNN extends Model {
         if (queryIndex < 0 || queryIndex >= queries) {
             throw new IndexOutOfBoundsException("Query index out of bounds.");
         }
+        prepare();
         Map<Integer, Double> distances = new HashMap<>();
 
         for (int i = 0; i < n; i++) {
@@ -666,16 +873,23 @@ public class KNN extends Model {
 
     public Map<Integer, Double> probability(int queryIndex) {
         Map<Integer, Double> neighbours = getNeighboursWithDistance(queryIndex);
-        Map<Integer, Integer> counts = new HashMap<>();
-
-        for (int idx : neighbours.keySet()) {
-            int label = (int) trainingLabels[idx];
-            counts.put(label, counts.getOrDefault(label, 0) + 1);
-        }
-
+        boolean weighted = weights == Weights.DISTANCE;
+        boolean exact = weighted && neighbours.containsValue(0.0);
         Map<Integer, Double> probs = new HashMap<>();
-        for (var e : counts.entrySet()) {
-            probs.put(e.getKey(), e.getValue() / (double) neighbours.size());
+        double total = 0;
+
+        for (var e : neighbours.entrySet()) {
+            double weight = 1;
+            if (exact) {
+                weight = e.getValue() == 0 ? 1 : 0;
+            } else if (weighted) {
+                weight = 1 / e.getValue();
+            }
+            probs.merge((int) trainingLabels[e.getKey()], weight, Double::sum);
+            total += weight;
+        }
+        for (var e : probs.entrySet()) {
+            e.setValue(e.getValue() / total);
         }
         return probs;
     }
