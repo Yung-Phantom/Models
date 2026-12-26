@@ -20,6 +20,42 @@ public class DecisionTree extends RandomForest {
     }
 
     @Override
+    public DecisionTree setMaxDepth(int depth) {
+        super.setMaxDepth(depth);
+        return this;
+    }
+
+    @Override
+    public DecisionTree setMinSamplesLeaf(int rows) {
+        super.setMinSamplesLeaf(rows);
+        return this;
+    }
+
+    @Override
+    public DecisionTree setMinSamplesSplit(int rows) {
+        super.setMinSamplesSplit(rows);
+        return this;
+    }
+
+    @Override
+    public DecisionTree setCriterion(Criterion criterion) {
+        super.setCriterion(criterion);
+        return this;
+    }
+
+    @Override
+    public DecisionTree setMaxFeatures(MaxFeatures rule) {
+        super.setMaxFeatures(rule);
+        return this;
+    }
+
+    @Override
+    public DecisionTree setMaxFeatures(int count) {
+        super.setMaxFeatures(count);
+        return this;
+    }
+
+    @Override
     protected boolean bagging() {
         return false;
     }

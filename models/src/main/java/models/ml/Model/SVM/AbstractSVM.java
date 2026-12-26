@@ -1,5 +1,7 @@
 package models.ml.Model.SVM;
 
+import models.ml.Model.FitOptions;
+
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -52,6 +54,8 @@ public class AbstractSVM {
 
     // Feature normalization for scale-invariant training
     /** One-vs-rest sub-models; non-null only for multi-class (or non 0/1, -1/1) labels. */
+    private final FitOptions options = FitOptions.current();
+    private double[] cost; // C for each row, after class weights
     private AbstractSVM[] ovr;
     /** Kernel models with 3+ classes: one model per pair of classes, plus the rows each was given. */
     private AbstractSVM[] pairs;
@@ -122,8 +126,9 @@ public class AbstractSVM {
             SHARED_KERNEL.set(new double[1][][]);
             try {
                 for (int k = 0; k < ovr.length; k++) {
-                    ovr[k] = new AbstractSVM(dataset, oneVsRest(labels, classLabels[k]), C, learningRate, epochs,
-                            kernel, method, gamma, degree, coef0);
+                    int which = k;
+                    ovr[k] = FitOptions.with(restOptions(labels, classLabels[k]), () -> new AbstractSVM(dataset, oneVsRest(labels, classLabels[which]), C, learningRate, epochs,
+                            kernel, method, gamma, degree, coef0));
                 }
             } finally {
                 SHARED_KERNEL.remove();
@@ -136,6 +141,9 @@ public class AbstractSVM {
         for (int i = 0; i < dataset.length; i++) {
             this.dataset[i] = dataset[i].clone();
         }
+        this.cost = options.rowWeights(labels);
+        for (int i = 0; i < cost.length; i++)
+            cost[i] *= C;
         this.labels = normalizeLabels(labels);
         this.numSamples = dataset.length;
         this.numFeatures = dataset[0].length;
@@ -273,14 +281,18 @@ public class AbstractSVM {
             this.kernel = kernel.toLowerCase();
             this.ovr = new AbstractSVM[classLabels.length];
             for (int k = 0; k < ovr.length; k++) {
-                ovr[k] = new AbstractSVM(sparseDataset, oneVsRest(labels, classLabels[k]), C, learningRate,
-                        epochs, kernel, method, gamma, degree, coef0);
+                int which = k;
+                ovr[k] = FitOptions.with(restOptions(labels, classLabels[k]), () -> new AbstractSVM(sparseDataset, oneVsRest(labels, classLabels[which]), C, learningRate,
+                        epochs, kernel, method, gamma, degree, coef0));
             }
             this.numFeatures = ovr[0].numFeatures;
             return;
         }
 
         this.sparseDataset = sparseDataset;
+        this.cost = options.rowWeights(labels);
+        for (int i = 0; i < cost.length; i++)
+            cost[i] *= C;
         this.labels = normalizeLabels(labels);
         this.numSamples = labels.length;
         this.numFeatures = sparseDataset.stream()
@@ -325,7 +337,7 @@ public class AbstractSVM {
         int[][] index = new int[numSamples][];
         double[][] value = new double[numSamples][];
         double[] diagonal = new double[numSamples];
-        double penalty = 0.5 / C;
+        double tolerance = options.tolerance(1e-2);
 
         for (int i = 0; i < numSamples; i++) {
             if (sparse) {
@@ -343,7 +355,7 @@ public class AbstractSVM {
             double norm = 1.0; // the bias acts as a constant feature
             for (double v : value[i])
                 norm += v * v;
-            diagonal[i] = norm + penalty;
+            diagonal[i] = norm + 0.5 / cost[i];
         }
 
         int[] order = new int[numSamples];
@@ -375,7 +387,7 @@ public class AbstractSVM {
                 } else {
                     score += dotProduct(value[i], weights);
                 }
-                double gradient = labels[i] * score - 1 + penalty * dual[i];
+                double gradient = labels[i] * score - 1 + 0.5 / cost[i] * dual[i];
                 if (dual[i] == 0 && gradient > threshold) {
                     order[s] = order[--active];
                     order[active] = i;
@@ -401,7 +413,7 @@ public class AbstractSVM {
                 }
                 bias += step;
             }
-            if (worst < 1e-2) {
+            if (worst < tolerance) {
                 if (active == numSamples)
                     break;
                 active = numSamples;
@@ -459,7 +471,7 @@ public class AbstractSVM {
             low = Double.POSITIVE_INFINITY;
             for (int t = 0; t < numSamples; t++) {
                 double v = -labels[t] * gradient[t];
-                if ((labels[t] > 0 ? alpha[t] < C : alpha[t] > 0) && v > up) {
+                if ((labels[t] > 0 ? alpha[t] < cost[t] : alpha[t] > 0) && v > up) {
                     up = v;
                     i = t;
                 }
@@ -470,7 +482,7 @@ public class AbstractSVM {
             double best = 0;
             double[] similarI = K[i];
             for (int t = 0; t < numSamples; t++) {
-                if (labels[t] > 0 ? alpha[t] > 0 : alpha[t] < C) {
+                if (labels[t] > 0 ? alpha[t] > 0 : alpha[t] < cost[t]) {
                     double v = -labels[t] * gradient[t];
                     low = Math.min(low, v);
                     double gap = up - v;
@@ -483,14 +495,14 @@ public class AbstractSVM {
                     }
                 }
             }
-            if (j < 0 || up - low < 1e-3)
+            if (j < 0 || up - low < options.tolerance(1e-3))
                 break;
             double violation = up + labels[j] * gradient[j];
 
             double curvature = Math.max(K[i][i] + K[j][j] - 2 * K[i][j], 1e-12);
             double step = violation / curvature;
-            step = Math.min(step, labels[i] > 0 ? C - alpha[i] : alpha[i]);
-            step = Math.min(step, labels[j] > 0 ? alpha[j] : C - alpha[j]);
+            step = Math.min(step, labels[i] > 0 ? cost[i] - alpha[i] : alpha[i]);
+            step = Math.min(step, labels[j] > 0 ? alpha[j] : cost[j] - alpha[j]);
             alpha[i] += labels[i] * step;
             alpha[j] -= labels[j] * step;
             double[] rowI = K[i];
@@ -601,7 +613,7 @@ public class AbstractSVM {
         int d = numFeatures + 1;
         double[] v = new double[d];
         double[] margin = new double[numSamples]; // y * score
-        double objective = C * numSamples; // at v = 0 every sample has loss 1
+        double objective = java.util.Arrays.stream(cost).sum(); // at v = 0 every sample has loss 1
         double first = -1;
 
         for (int iteration = 0; iteration < Math.min(epochs, 100); iteration++) {
@@ -611,13 +623,13 @@ public class AbstractSVM {
             for (int i = 0; i < numSamples; i++) {
                 if (margin[i] < 1) {
                     active[count++] = i;
-                    addScaled(gradient, dataset[i], -2 * C * labels[i] * (1 - margin[i]));
+                    addScaled(gradient, dataset[i], -2 * cost[i] * labels[i] * (1 - margin[i]));
                 }
             }
             double norm = Math.sqrt(dotProduct(gradient, gradient));
             if (first < 0)
                 first = norm;
-            if (norm <= 1e-3 * first)
+            if (norm <= options.tolerance(1e-3) * first)
                 break;
 
             // Conjugate gradient solves (I + 2C X'X) p = -gradient without building the matrix
@@ -631,7 +643,7 @@ public class AbstractSVM {
                 double[] product = direction.clone();
                 for (int k = 0; k < count; k++) {
                     double[] x = dataset[active[k]];
-                    addScaled(product, x, 2 * C * score(x, direction));
+                    addScaled(product, x, 2 * cost[active[k]] * score(x, direction));
                 }
                 double alphaStep = rr / dotProduct(direction, product);
                 for (int j = 0; j < d; j++) {
@@ -660,7 +672,7 @@ public class AbstractSVM {
                 for (int i = 0; i < numSamples; i++) {
                     double loss = 1 - margin[i] - t * change[i];
                     if (loss > 0)
-                        value += C * loss * loss;
+                        value += cost[i] * loss * loss;
                 }
                 if (value <= objective + 0.01 * t * slope || t < 1e-8)
                     break;
@@ -753,8 +765,12 @@ public class AbstractSVM {
                     rows[i] = pairData[pairRows[p][i]];
                     signs[i] = y[pairRows[p][i]] == classLabels[first] ? 1 : -1;
                 }
-                pairs[p] = new AbstractSVM(rows, signs, C, learningRate, epochs, kernel, "svc", gamma, degree,
-                        coef0);
+                Map<Integer, Double> weights = options.resolve(y);
+                FitOptions pair = options.withClassWeights(Map.of(
+                        1, weights.get((int) classLabels[first]), -1, weights.get((int) classLabels[second])));
+                int slot = p;
+                pairs[slot] = FitOptions.with(pair, () -> new AbstractSVM(rows, signs, C, learningRate, epochs, kernel,
+                        "svc", gamma, degree, coef0));
                 pairs[p].dataset = null; // pairData holds the rows once for every pair
             }
         }
@@ -910,6 +926,11 @@ public class AbstractSVM {
             return false;
         classLabels = distinct;
         return true;
+    }
+
+    private FitOptions restOptions(double[] y, double positive) {
+        double weight = options.resolve(y).get((int) positive);
+        return options.withClassWeights(Map.of(1, weight, -1, 1.0));
     }
 
     private static double[] oneVsRest(double[] y, double positive) {

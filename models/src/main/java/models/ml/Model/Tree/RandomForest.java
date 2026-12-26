@@ -10,9 +10,23 @@ import java.util.*;
  * (labels 0, 1, 2, ...); {@link #regressor} for numeric targets. A fixed seed gives a repeatable forest.
  */
 public class RandomForest extends DenseModel {
+    /** How class splits are scored. Regression always uses squared error. */
+    public enum Criterion {
+        GINI, ENTROPY
+    }
+
+    /** How many features each split may look at. */
+    public enum MaxFeatures {
+        SQRT, LOG2, ALL
+    }
+
     private final int trees;
-    private final int maxDepth;
-    private final int minLeaf;
+    private int maxDepth;
+    private int minLeaf;
+    private int minSplit = 2;
+    private Criterion criterion = Criterion.GINI;
+    private MaxFeatures maxFeatures; // null: the usual default for the task
+    private int featureCount; // used instead of maxFeatures when positive
     private final long seed;
     private final boolean regression;
     private Tree[] forest;
@@ -40,6 +54,64 @@ public class RandomForest extends DenseModel {
         return new RandomForest(trees, maxDepth, minLeaf, seed, true);
     }
 
+    // Settings take effect at the next fit
+
+    public RandomForest setMaxDepth(int depth) {
+        this.maxDepth = atLeast(1, depth, "maxDepth");
+        return this;
+    }
+
+    public RandomForest setMinSamplesLeaf(int rows) {
+        this.minLeaf = atLeast(1, rows, "minSamplesLeaf");
+        return this;
+    }
+
+    public RandomForest setMinSamplesSplit(int rows) {
+        this.minSplit = atLeast(2, rows, "minSamplesSplit");
+        return this;
+    }
+
+    public RandomForest setCriterion(Criterion criterion) {
+        this.criterion = Objects.requireNonNull(criterion, "criterion");
+        return this;
+    }
+
+    public RandomForest setMaxFeatures(MaxFeatures rule) {
+        this.maxFeatures = Objects.requireNonNull(rule, "rule");
+        this.featureCount = 0;
+        return this;
+    }
+
+    public RandomForest setMaxFeatures(int count) {
+        this.featureCount = atLeast(1, count, "maxFeatures");
+        return this;
+    }
+
+    private static int atLeast(int lowest, int value, String name) {
+        if (value < lowest)
+            throw new IllegalArgumentException(name + " must be at least " + lowest);
+        return value;
+    }
+
+    /** Each feature's share of the model's splitting power; the values add to 1. */
+    public double[] featureImportances() {
+        if (forest == null)
+            throw new IllegalStateException("Model must be fitted first");
+        return Tree.importances(Arrays.asList(forest), numFeatures, true);
+    }
+
+    private int featuresPerSplit() {
+        if (featureCount > 0)
+            return Math.min(featureCount, numFeatures);
+        MaxFeatures rule = maxFeatures != null ? maxFeatures
+                : bagging() && !regression ? MaxFeatures.SQRT : MaxFeatures.ALL;
+        return switch (rule) {
+            case SQRT -> Math.max(1, (int) Math.sqrt(numFeatures));
+            case LOG2 -> Math.max(1, (int) (Math.log(numFeatures) / Math.log(2)));
+            case ALL -> numFeatures;
+        };
+    }
+
     /** A single tree uses every row and every feature. */
     protected boolean bagging() {
         return true;
@@ -55,7 +127,7 @@ public class RandomForest extends DenseModel {
                 classes = Math.max(classes, (int) label + 1);
             }
         }
-        int tries = bagging() && !regression ? Math.max(1, (int) Math.sqrt(numFeatures)) : numFeatures;
+        int tries = featuresPerSplit();
         int[][] orders = Tree.sortOrders(x);
         Random random = new Random(seed);
         forest = new Tree[trees];
@@ -67,7 +139,8 @@ public class RandomForest extends DenseModel {
             } else {
                 Arrays.fill(weight, 1);
             }
-            forest[t] = Tree.grow(x, y, classes, weight, orders, maxDepth, minLeaf, tries, random);
+            forest[t] = Tree.grow(x, y, classes, weight, orders, maxDepth, minLeaf, minSplit,
+                    criterion == Criterion.ENTROPY, tries, random);
         }
     }
 

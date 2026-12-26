@@ -17,6 +17,9 @@ final class Tree implements Serializable {
     private int[] right = new int[64];
     private double[][] value = new double[64][];
     private int size;
+    private double[] importance; // impurity removed by each feature's splits
+    private transient int minSplit;
+    private transient boolean entropy;
 
     /** Row indices ordered by each feature's value. */
     static int[][] sortOrders(double[][] x) {
@@ -37,6 +40,11 @@ final class Tree implements Serializable {
      */
     static Tree grow(double[][] x, double[] y, int classes, int[] weight, int[][] sorted,
             int maxDepth, int minLeaf, int tries, Random random) {
+        return grow(x, y, classes, weight, sorted, maxDepth, minLeaf, 2, false, tries, random);
+    }
+
+    static Tree grow(double[][] x, double[] y, int classes, int[] weight, int[][] sorted,
+            int maxDepth, int minLeaf, int minSplit, boolean entropy, int tries, Random random) {
         int count = 0;
         for (int w : weight)
             if (w > 0)
@@ -49,6 +57,9 @@ final class Tree implements Serializable {
                     orders[f][n++] = row;
         }
         Tree tree = new Tree();
+        tree.importance = new double[sorted.length];
+        tree.minSplit = minSplit;
+        tree.entropy = entropy && classes > 0;
         tree.node(x, y, classes, weight, orders, 0, count, 0, maxDepth, minLeaf, tries, random,
                 new boolean[x.length], new int[count]);
         return tree;
@@ -82,7 +93,7 @@ final class Tree implements Serializable {
             parent += t * t;
         parent /= n;
         boolean pure = classes > 0 ? n - parent < 1e-12 : squares - parent < 1e-12;
-        if (pure || depth >= maxDepth || n < 2 * minLeaf)
+        if (pure || depth >= maxDepth || n < 2 * minLeaf || n < minSplit)
             return id;
 
         // Minimising child impurity is the same as maximising sum(total^2) / count over both children
@@ -122,6 +133,8 @@ final class Tree implements Serializable {
                     b += rest * rest;
                 }
                 double score = a / lowCount + b / (n - lowCount);
+                if (entropy)
+                    score = -(weightedEntropy(low, null, lowCount) + weightedEntropy(total, low, n - lowCount));
                 if (score > best) {
                     best = score;
                     bestFeature = f;
@@ -132,6 +145,7 @@ final class Tree implements Serializable {
         }
         if (bestFeature < 0)
             return id;
+        importance[bestFeature] += entropy ? weightedEntropy(total, null, n) + best : best - parent;
 
         int lowRows = 0;
         for (int i = from; i < to; i++) {
@@ -159,6 +173,38 @@ final class Tree implements Serializable {
         left[id] = lowChild;
         right[id] = highChild;
         return id;
+    }
+
+    /** rows * entropy for the class counts {@code all - removed}. */
+    private static double weightedEntropy(double[] all, double[] removed, double rows) {
+        double sum = rows * Math.log(rows);
+        for (int k = 0; k < all.length; k++) {
+            double c = removed == null ? all[k] : all[k] - removed[k];
+            if (c > 0)
+                sum -= c * Math.log(c);
+        }
+        return sum;
+    }
+
+    /**
+     * Each feature's share of the impurity removed. A forest gives every tree an equal say; boosting
+     * does not, so trees that still had much to explain count for more.
+     */
+    static double[] importances(Iterable<Tree> trees, int features, boolean equalTrees) {
+        double[] out = new double[features];
+        double grand = 0;
+        for (Tree tree : trees) {
+            if (tree.importance == null)
+                throw new IllegalStateException("This saved model predates feature importances; retrain it");
+            double sum = equalTrees ? Arrays.stream(tree.importance).sum() : 1;
+            for (int f = 0; sum > 0 && f < features; f++) {
+                out[f] += tree.importance[f] / sum;
+                grand += tree.importance[f] / sum;
+            }
+        }
+        for (int f = 0; grand > 0 && f < features; f++)
+            out[f] /= grand;
+        return out;
     }
 
     private int add() {

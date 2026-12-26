@@ -28,6 +28,39 @@ public class NaiveBayes extends Model {
     public double alpha;
     private AbstractNaiveBayes nb;
 
+    private double varSmoothing = 0;
+    private java.util.HashMap<Integer, Double> classPriors;
+
+    // Settings take effect at the next fit
+
+    /** Additive smoothing for the multinomial and Bernoulli methods. */
+    public NaiveBayes setAlpha(double alpha) {
+        if (!(alpha > 0)) {
+            throw new IllegalArgumentException("alpha must be positive");
+        }
+        this.alpha = alpha;
+        return this;
+    }
+
+    /** Gaussian only: widens every variance by this share of the largest one (scikit-learn uses 1e-9). */
+    public NaiveBayes setVarSmoothing(double smoothing) {
+        if (!(smoothing >= 0)) {
+            throw new IllegalArgumentException("smoothing cannot be negative");
+        }
+        this.varSmoothing = smoothing;
+        return this;
+    }
+
+    /** Your own probability for each class, instead of its share of the training data. */
+    public NaiveBayes setClassPriors(Map<Integer, Double> priors) {
+        double total = priors.values().stream().mapToDouble(Double::doubleValue).sum();
+        if (priors.values().stream().anyMatch(p -> !(p > 0)) || Math.abs(total - 1) > 1e-6) {
+            throw new IllegalArgumentException("Priors must be positive and add to 1");
+        }
+        this.classPriors = new java.util.HashMap<>(priors);
+        return this;
+    }
+
     public NaiveBayes() {
     }
 
@@ -493,6 +526,8 @@ public class NaiveBayes extends Model {
             }
             oos.writeObject(this.trainingLabels);
             oos.writeObject(this.testLabels);
+            oos.writeObject(this.varSmoothing);
+            oos.writeObject(this.classPriors);
         } catch (IOException e) {
             throw new RuntimeException("Error saving Naive Bayes model: " + e.getMessage(), e);
         }
@@ -517,6 +552,13 @@ public class NaiveBayes extends Model {
             }
             this.trainingLabels = (double[]) ois.readObject();
             this.testLabels = (double[]) ois.readObject();
+            try {
+                this.varSmoothing = (double) ois.readObject();
+                this.classPriors = (java.util.HashMap<Integer, Double>) ois.readObject();
+            } catch (java.io.EOFException olderFile) {
+                this.varSmoothing = 0;
+                this.classPriors = null;
+            }
 
             refresh();
         } catch (IOException | ClassNotFoundException e) {
@@ -538,8 +580,10 @@ public class NaiveBayes extends Model {
     public void refresh() {
         if (!sparse && denseTrainingDataset != null) {
             this.nb = new AbstractNaiveBayes(this.denseTrainingDataset, this.trainingLabels, this.method, this.alpha);
+            this.nb.tune(varSmoothing, classPriors);
         } else if (sparse && sparseTrainingDataset != null) {
             this.nb = new AbstractNaiveBayes(this.sparseTrainingDataset, this.trainingLabels, this.method, this.alpha);
+            this.nb.tune(varSmoothing, classPriors);
         } else {
             throw new IllegalArgumentException("Dataset cannot be null.");
         }
@@ -571,8 +615,10 @@ public class NaiveBayes extends Model {
     private void initNB() {
         if (!sparse && denseTrainingDataset != null) {
             this.nb = new AbstractNaiveBayes(this.denseTrainingDataset, this.trainingLabels, this.method, this.alpha);
+            this.nb.tune(varSmoothing, classPriors);
         } else if (sparse && sparseTrainingDataset != null) {
             this.nb = new AbstractNaiveBayes(this.sparseTrainingDataset, this.trainingLabels, this.method, this.alpha);
+            this.nb.tune(varSmoothing, classPriors);
         }
     }
 

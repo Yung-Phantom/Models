@@ -114,6 +114,13 @@ public class GradientBoosting extends DenseModel {
         }
     }
 
+    /** Each feature's share of the model's splitting power; the values add to 1. */
+    public double[] featureImportances() {
+        if (trees == null)
+            throw new IllegalStateException("Model must be fitted first");
+        return Tree.importances(Arrays.stream(trees).flatMap(Arrays::stream).toList(), numFeatures, false);
+    }
+
     private double[] probabilities(double[] f) {
         if (f.length == 1) {
             double one = 1 / (1 + Math.exp(-f[0]));

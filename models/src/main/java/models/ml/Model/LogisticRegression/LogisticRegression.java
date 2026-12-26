@@ -14,6 +14,7 @@ import java.util.Map;
 import models.ml.DatasetHandler.DatasetLoader;
 import models.ml.DatasetHandler.helpers.DatasetSplit;
 import models.ml.Model.Metrics;
+import models.ml.Model.FitOptions;
 import models.ml.Model.Model;
 
 public class LogisticRegression extends Model {
@@ -41,6 +42,52 @@ public class LogisticRegression extends Model {
 
     public AbstractLogisticRegression getAbstractLogisticRegression() {
         return lr;
+    }
+
+    private FitOptions options = FitOptions.DEFAULTS;
+
+    /** Weights the loss by class, for example {0=1.0, 1=5.0} to make class 1 count five times. */
+    public LogisticRegression setClassWeights(Map<Integer, Double> classWeights) {
+        this.options = options.withClassWeights(classWeights);
+        return this;
+    }
+
+    /** Weights each class by n / (classes * its count), so rare classes are not ignored. */
+    public LogisticRegression setBalancedClassWeights() {
+        this.options = options.withBalancedClasses();
+        return this;
+    }
+
+    /** How small the remaining error must be before training stops. */
+    public LogisticRegression setTolerance(double tolerance) {
+        this.options = options.withTolerance(tolerance);
+        return this;
+    }
+
+    /** L2 strength as in scikit-learn: smaller C means stronger regularisation. */
+    public LogisticRegression setC(double C) {
+        if (!(C > 0)) {
+            throw new IllegalArgumentException("C must be positive");
+        }
+        this.lambda = 1 / C;
+        return this;
+    }
+
+    /** L2 strength directly: 0 turns it off. */
+    public LogisticRegression setLambda(double lambda) {
+        if (!(lambda >= 0)) {
+            throw new IllegalArgumentException("lambda cannot be negative");
+        }
+        this.lambda = lambda;
+        return this;
+    }
+
+    public LogisticRegression setMaxIterations(int iterations) {
+        if (iterations < 1) {
+            throw new IllegalArgumentException("iterations must be at least 1");
+        }
+        this.epochs = iterations;
+        return this;
     }
 
     public LogisticRegression() {
@@ -604,6 +651,7 @@ public class LogisticRegression extends Model {
             }
             oos.writeObject(this.trainingLabels);
             oos.writeObject(this.testLabels);
+            oos.writeObject(this.options);
         } catch (IOException e) {
             throw new RuntimeException("Error saving Logistic Regression model: " + e.getMessage(), e);
         }
@@ -630,6 +678,11 @@ public class LogisticRegression extends Model {
             }
             this.trainingLabels = (double[]) ois.readObject();
             this.testLabels = (double[]) ois.readObject();
+            try {
+                this.options = (FitOptions) ois.readObject();
+            } catch (java.io.EOFException olderFile) {
+                this.options = FitOptions.DEFAULTS;
+            }
 
             refresh();
         } catch (IOException | ClassNotFoundException e) {
@@ -650,8 +703,8 @@ public class LogisticRegression extends Model {
     @Override
     public void refresh() {
         if (!sparse && denseTrainingDataset != null) {
-            this.lr = new AbstractLogisticRegression(this.denseTrainingDataset, this.trainingLabels, this.method,
-                    this.learningRate, this.epochs, this.lambda);
+            this.lr = FitOptions.with(options, () -> new AbstractLogisticRegression(this.denseTrainingDataset, this.trainingLabels, this.method,
+                    this.learningRate, this.epochs, this.lambda));
         } else if (sparse && sparseTrainingDataset != null) {
             // For sparse, we need numFeatures - infer from training data
             int numFeatures = sparseTrainingDataset.stream()
@@ -659,8 +712,8 @@ public class LogisticRegression extends Model {
                     .max(Integer::compare)
                     .orElseThrow(() -> new IllegalArgumentException("Sparse dataset must contain features"))
                     + 1;
-            this.lr = new AbstractLogisticRegression(this.sparseTrainingDataset, this.trainingLabels, numFeatures,
-                    this.method, this.learningRate, this.epochs, this.lambda);
+            this.lr = FitOptions.with(options, () -> new AbstractLogisticRegression(this.sparseTrainingDataset, this.trainingLabels, numFeatures,
+                    this.method, this.learningRate, this.epochs, this.lambda));
         } else {
             throw new IllegalArgumentException("Dataset cannot be null.");
         }
@@ -930,16 +983,16 @@ public class LogisticRegression extends Model {
 
     private void initLR() {
         if (!sparse && denseTrainingDataset != null) {
-            this.lr = new AbstractLogisticRegression(this.denseTrainingDataset, this.trainingLabels, this.method,
-                    this.learningRate, this.epochs, this.lambda);
+            this.lr = FitOptions.with(options, () -> new AbstractLogisticRegression(this.denseTrainingDataset, this.trainingLabels, this.method,
+                    this.learningRate, this.epochs, this.lambda));
         } else if (sparse && sparseTrainingDataset != null) {
             int numFeatures = sparseTrainingDataset.stream()
                     .flatMap(m -> m.keySet().stream())
                     .max(Integer::compare)
                     .orElseThrow(() -> new IllegalArgumentException("Sparse dataset must contain features"))
                     + 1;
-            this.lr = new AbstractLogisticRegression(this.sparseTrainingDataset, this.trainingLabels, numFeatures,
-                    this.method, this.learningRate, this.epochs, this.lambda);
+            this.lr = FitOptions.with(options, () -> new AbstractLogisticRegression(this.sparseTrainingDataset, this.trainingLabels, numFeatures,
+                    this.method, this.learningRate, this.epochs, this.lambda));
         }
     }
 

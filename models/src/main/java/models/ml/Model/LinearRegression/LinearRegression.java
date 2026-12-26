@@ -41,6 +41,127 @@ public class LinearRegression extends Model {
         return lr;
     }
 
+    private double penalty;   // lasso / elastic net strength; 0 when not in use
+    private double l1Ratio;
+
+    // Settings take effect at the next fit. Strengths follow scikit-learn's Ridge, Lasso and ElasticNet.
+
+    /** Plain least squares, the default. */
+    public LinearRegression setOrdinary() {
+        this.lambda = 0;
+        this.penalty = 0;
+        return this;
+    }
+
+    /** L2 penalty: shrinks all weights towards zero. */
+    public LinearRegression setRidge(double alpha) {
+        requirePositive(alpha);
+        this.lambda = alpha;
+        this.penalty = 0;
+        return this;
+    }
+
+    /** L1 penalty: sets the weights of unhelpful columns to exactly zero. */
+    public LinearRegression setLasso(double alpha) {
+        return setElasticNet(alpha, 1);
+    }
+
+    /** A mix: l1Ratio 1 is lasso, near 0 is mostly ridge. */
+    public LinearRegression setElasticNet(double alpha, double l1Ratio) {
+        requirePositive(alpha);
+        if (!(l1Ratio >= 0 && l1Ratio <= 1)) {
+            throw new IllegalArgumentException("l1Ratio must be between 0 and 1");
+        }
+        this.lambda = 0;
+        this.penalty = alpha;
+        this.l1Ratio = l1Ratio;
+        return this;
+    }
+
+    private static void requirePositive(double alpha) {
+        if (!(alpha > 0)) {
+            throw new IllegalArgumentException("alpha must be positive");
+        }
+    }
+
+    /** The intercept followed by one weight per column. */
+    public double[] getCoefficients() {
+        if (lr == null) {
+            throw new IllegalStateException("Model must be fitted first");
+        }
+        return lr.weights.clone();
+    }
+
+    /** Coordinate descent on centred columns; the intercept is not penalised. */
+    private void applyPenalty() {
+        if (penalty == 0) {
+            return;
+        }
+        if (sparse) {
+            throw new IllegalStateException("Lasso and elastic net need dense data");
+        }
+        int n = denseTrainingDataset.length;
+        int d = denseTrainingDataset[0].length;
+        double[][] columns = new double[d][n];
+        double[] means = new double[d];
+        double[] scale = new double[d];
+        double target = 0;
+        for (double y : trainingLabels) {
+            target += y / n;
+        }
+        double[] residual = new double[n];
+        for (int i = 0; i < n; i++) {
+            residual[i] = trainingLabels[i] - target;
+        }
+        for (int j = 0; j < d; j++) {
+            for (int i = 0; i < n; i++) {
+                means[j] += denseTrainingDataset[i][j] / n;
+            }
+            for (int i = 0; i < n; i++) {
+                columns[j][i] = denseTrainingDataset[i][j] - means[j];
+                scale[j] += columns[j][i] * columns[j][i] / n;
+            }
+        }
+        double[] w = new double[d];
+        double l1 = penalty * l1Ratio;
+        double l2 = penalty * (1 - l1Ratio);
+        for (int iteration = 0; iteration < 10_000; iteration++) {
+            double largestChange = 0;
+            double largest = 0;
+            for (int j = 0; j < d; j++) {
+                if (scale[j] == 0) {
+                    continue; // a constant column explains nothing
+                }
+                double[] x = columns[j];
+                double rho = 0;
+                for (int i = 0; i < n; i++) {
+                    rho += x[i] * residual[i];
+                }
+                rho = rho / n + scale[j] * w[j];
+                double next = Math.signum(rho) * Math.max(Math.abs(rho) - l1, 0) / (scale[j] + l2);
+                double change = next - w[j];
+                if (change != 0) {
+                    for (int i = 0; i < n; i++) {
+                        residual[i] -= change * x[i];
+                    }
+                    w[j] = next;
+                }
+                largestChange = Math.max(largestChange, Math.abs(change));
+                largest = Math.max(largest, Math.abs(next));
+            }
+            if (largestChange <= 1e-6 * largest) {
+                break;
+            }
+        }
+        double[] weights = new double[d + 1];
+        weights[0] = target;
+        for (int j = 0; j < d; j++) {
+            weights[j + 1] = w[j];
+            weights[0] -= w[j] * means[j];
+        }
+        lr.weights = weights;
+    }
+
     public LinearRegression() {
     }
 
@@ -587,6 +708,8 @@ public class LinearRegression extends Model {
             }
             oos.writeObject(this.trainingLabels);
             oos.writeObject(this.testLabels);
+            oos.writeObject(this.penalty);
+            oos.writeObject(this.l1Ratio);
         } catch (IOException e) {
             throw new RuntimeException("Error saving LinearRegression model: " + e.getMessage(), e);
         }
@@ -613,6 +736,13 @@ public class LinearRegression extends Model {
             }
             this.trainingLabels = (double[]) ois.readObject();
             this.testLabels = (double[]) ois.readObject();
+            try {
+                this.penalty = (double) ois.readObject();
+                this.l1Ratio = (double) ois.readObject();
+            } catch (java.io.EOFException olderFile) {
+                this.penalty = 0;
+                this.l1Ratio = 0;
+            }
 
             refresh();
         } catch (IOException | ClassNotFoundException e) {
@@ -637,12 +767,14 @@ public class LinearRegression extends Model {
                     this.learningRate,
                     this.epochs,
                     this.lambda);
+            applyPenalty();
         } else if (sparse && sparseTrainingDataset != null) {
             // numFeatures is inferred in AbstractLinearRegression sparse constructor
             this.lr = new AbstractLinearRegression(this.sparseTrainingDataset, this.trainingLabels, this.method,
                     this.learningRate,
                     this.epochs,
                     this.lambda);
+            applyPenalty();
         } else {
             throw new IllegalArgumentException("Dataset cannot be null.");
         }
@@ -694,9 +826,11 @@ public class LinearRegression extends Model {
         if (!sparse && denseTrainingDataset != null) {
             this.lr = new AbstractLinearRegression(this.denseTrainingDataset, this.trainingLabels, this.method,
                     this.learningRate, this.epochs, this.lambda);
+            applyPenalty();
         } else if (sparse && sparseTrainingDataset != null) {
             this.lr = new AbstractLinearRegression(this.sparseTrainingDataset, this.trainingLabels, this.method,
                     this.learningRate, this.epochs, this.lambda);
+            applyPenalty();
         }
     }
 

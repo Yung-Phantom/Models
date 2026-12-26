@@ -15,6 +15,7 @@ import java.util.Map;
 import models.ml.DatasetHandler.DatasetLoader;
 import models.ml.DatasetHandler.helpers.DatasetSplit;
 import models.ml.Model.Metrics;
+import models.ml.Model.FitOptions;
 import models.ml.Model.Model;
 
 public class SVM extends Model {
@@ -41,6 +42,75 @@ public class SVM extends Model {
     public int degree;
     public double coef0;
     private AbstractSVM svm;
+
+    private FitOptions options = FitOptions.DEFAULTS;
+    private boolean gammaScale;
+
+    /** Weights the loss by class, for example {0=1.0, 1=5.0} to make class 1 count five times. */
+    public SVM setClassWeights(Map<Integer, Double> classWeights) {
+        this.options = options.withClassWeights(classWeights);
+        return this;
+    }
+
+    /** Weights each class by n / (classes * its count), so rare classes are not ignored. */
+    public SVM setBalancedClassWeights() {
+        this.options = options.withBalancedClasses();
+        return this;
+    }
+
+    /** How small the remaining error must be before training stops. */
+    public SVM setTolerance(double tolerance) {
+        this.options = options.withTolerance(tolerance);
+        return this;
+    }
+
+    public SVM setC(double C) {
+        if (!(C > 0)) {
+            throw new IllegalArgumentException("C must be positive");
+        }
+        this.C = C;
+        return this;
+    }
+
+    /** "linearkernel", "rbf" or "polynomial"; the last two switch to the kernel solver. */
+    public SVM setKernel(String kernel) {
+        this.kernel = kernel.toLowerCase(java.util.Locale.ROOT);
+        this.method = this.kernel.startsWith("linear") ? "linearsvc" : "svc";
+        return this;
+    }
+
+    public SVM setGamma(double gamma) {
+        if (!(gamma > 0)) {
+            throw new IllegalArgumentException("gamma must be positive");
+        }
+        this.gamma = gamma;
+        this.gammaScale = false;
+        return this;
+    }
+
+    /** gamma = 1 / (columns * variance of all values), computed from the training data. */
+    public SVM setGammaScale() {
+        this.gammaScale = true;
+        return this;
+    }
+
+    private void applyGammaScale() {
+        if (!gammaScale || sparse || denseTrainingDataset == null) {
+            return;
+        }
+        double sum = 0;
+        double squares = 0;
+        long count = 0;
+        for (double[] row : denseTrainingDataset) {
+            for (double v : row) {
+                sum += v;
+                squares += v * v;
+                count++;
+            }
+        }
+        double variance = squares / count - (sum / count) * (sum / count);
+        this.gamma = variance > 0 ? 1 / (denseTrainingDataset[0].length * variance) : 1;
+    }
 
     public SVM() {
     }
@@ -529,6 +599,8 @@ public class SVM extends Model {
             oos.writeObject(this.gamma);
             oos.writeObject(this.degree);
             oos.writeObject(this.coef0);
+            oos.writeObject(this.options);
+            oos.writeObject(this.gammaScale);
         } catch (IOException e) {
             throw new RuntimeException("Error saving SVM model: " + e.getMessage(), e);
         }
@@ -560,6 +632,8 @@ public class SVM extends Model {
                 this.gamma = (double) ois.readObject();
                 this.degree = (int) ois.readObject();
                 this.coef0 = (double) ois.readObject();
+                this.options = (FitOptions) ois.readObject();
+                this.gammaScale = (boolean) ois.readObject();
             } catch (EOFException olderFile) {
                 // Files written before these were saved
                 this.gamma = DEFAULT_GAMMA;
@@ -587,11 +661,13 @@ public class SVM extends Model {
     @Override
     public void refresh() {
         if (!sparse && denseTrainingDataset != null) {
-            this.svm = new AbstractSVM(denseTrainingDataset, trainingLabels, C, learningRate, epochs, kernel, method,
-                    gamma, degree, coef0);
+            applyGammaScale();
+            this.svm = FitOptions.with(options, () -> new AbstractSVM(denseTrainingDataset, trainingLabels, C, learningRate, epochs, kernel, method,
+                    gamma, degree, coef0));
         } else if (sparse && sparseTrainingDataset != null) {
-            this.svm = new AbstractSVM(sparseTrainingDataset, trainingLabels, C, learningRate, epochs, kernel,
-                    method, gamma, degree, coef0);
+            applyGammaScale();
+            this.svm = FitOptions.with(options, () -> new AbstractSVM(sparseTrainingDataset, trainingLabels, C, learningRate, epochs, kernel,
+                    method, gamma, degree, coef0));
         } else {
             throw new IllegalArgumentException("Dataset cannot be null.");
         }
@@ -681,11 +757,13 @@ public class SVM extends Model {
 
     private void initSVM() {
         if (!sparse && denseTrainingDataset != null) {
-            this.svm = new AbstractSVM(denseTrainingDataset, trainingLabels, C, learningRate, epochs, kernel, method,
-                    gamma, degree, coef0);
+            applyGammaScale();
+            this.svm = FitOptions.with(options, () -> new AbstractSVM(denseTrainingDataset, trainingLabels, C, learningRate, epochs, kernel, method,
+                    gamma, degree, coef0));
         } else if (sparse && sparseTrainingDataset != null) {
-            this.svm = new AbstractSVM(sparseTrainingDataset, trainingLabels, C, learningRate, epochs, kernel,
-                    method, gamma, degree, coef0);
+            applyGammaScale();
+            this.svm = FitOptions.with(options, () -> new AbstractSVM(sparseTrainingDataset, trainingLabels, C, learningRate, epochs, kernel,
+                    method, gamma, degree, coef0));
         } else {
             throw new IllegalArgumentException("Dataset cannot be null.");
         }

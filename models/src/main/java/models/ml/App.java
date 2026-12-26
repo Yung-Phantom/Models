@@ -72,6 +72,7 @@ import models.ml.Preprocessing.Text.TFIDF.TFIDF;
 import models.ml.Preprocessing.Audio.Framing;
 import models.ml.Preprocessing.Text.NgramGenerator.NgramGenerator;
 import models.ml.Model.Selection.CrossValidator;
+import models.ml.Model.Selection.GridSearch;
 import models.ml.Model.Tree.DecisionTree;
 import models.ml.Model.Tree.GradientBoosting;
 import models.ml.Preprocessing.Decomposition.PCA;
@@ -94,6 +95,8 @@ import models.ml.Model.NeuralNetwork.CNN;
 import models.ml.Model.NeuralNetwork.NeuralNetwork;
 import models.ml.Model.NeuralNetwork.RNN;
 import models.ml.Model.KNN.KNN;
+import models.ml.Model.KNN.KNNRegressor;
+import models.ml.Model.SVM.SVR;
 import models.ml.Model.SVM.SVM;
 
 import models.ml.Preprocessing.Scaling.StandardScaler;
@@ -613,6 +616,7 @@ public class App {
                 checkModels(dir);
                 checkTreesAndClusters(dir);
                 checkBoostingAndPca(dir);
+                checkModelOptions(dir);
                 checkScalingAndFeatures();
                 checkText();
                 checkImageAndAudio(dir);
@@ -660,6 +664,120 @@ public class App {
 
                 check("Metrics", () -> expect(close(Metrics.accuracy(new int[] { 1, 0 }, new int[] { 1, 1 }), 0.5),
                                 "accuracy"));
+        }
+
+        /** The settings users can change on the base models. */
+        private static void checkModelOptions(Path dir) {
+                check("KNN weights and k selection, save/load", () -> {
+                        KNN knn = new KNN().setWeights(KNN.Weights.DISTANCE)
+                                        .setKSelection(KNN.KSelection.CROSS_VALIDATION);
+                        knn.fit(X, Y);
+                        expect(knn.getK() >= 1 && knn.intrinsicDimension() > 0, "k or dimension");
+                        String file = dir.resolve("knn-options.model").toString();
+                        knn.save(file);
+                        KNN loaded = new KNN();
+                        loaded.load(file);
+                        expect(loaded.getK() == knn.getK(), "k not restored");
+                        for (double[] row : X) {
+                                expect(loaded.predict(row) == knn.predict(row), "reload differs");
+                        }
+                });
+
+                // Class 1 is rare here, so balancing has something to correct
+                double[][] rare = { { 0 }, { 1 }, { 2 }, { 3 }, { 4 }, { 5 }, { 6 }, { 7 }, { 8 }, { 9 } };
+                double[] rareLabels = { 0, 0, 0, 0, 0, 0, 0, 1, 0, 1 };
+
+                check("LogisticRegression C, class weights, tolerance", () -> {
+                        LogisticRegression model = new LogisticRegression().setC(10).setBalancedClassWeights()
+                                        .setTolerance(1e-6).setMaxIterations(500);
+                        model.fit(rare, rareLabels);
+                        expect(model.predict(new double[] { 9 }) == 1, "rare class missed");
+                        String file = dir.resolve("logistic-options.model").toString();
+                        model.save(file);
+                        LogisticRegression loaded = new LogisticRegression();
+                        loaded.load(file);
+                        for (double[] row : rare) {
+                                expect(loaded.predict(row) == model.predict(row), "reload differs");
+                        }
+                });
+
+                check("SVM kernel, C, gamma, class weights", () -> {
+                        SVM svm = new SVM().setKernel("rbf").setC(10).setGammaScale()
+                                        .setClassWeights(Map.of(0, 1.0, 1, 1.0, 2, 1.0));
+                        svm.fit(X, Y);
+                        double accuracy = svm.evaluate(X, Y, new String[] { "accuracy" }).get("accuracy");
+                        expect(accuracy > 0.9, "accuracy " + accuracy);
+                        String file = dir.resolve("svm-options.model").toString();
+                        svm.save(file);
+                        SVM loaded = new SVM();
+                        loaded.load(file);
+                        for (double[] row : X) {
+                                expect(loaded.predict(row) == svm.predict(row), "reload differs");
+                        }
+                });
+
+                check("tree and forest options, feature importances", () -> {
+                        // Only the first column carries the class
+                        double[][] x = { { 0, 5 }, { 1, 5 }, { 2, 5 }, { 7, 5 }, { 8, 5 }, { 9, 5 } };
+                        double[] y = { 0, 0, 0, 1, 1, 1 };
+                        DecisionTree tree = new DecisionTree().setCriterion(RandomForest.Criterion.ENTROPY)
+                                        .setMaxDepth(3).setMinSamplesSplit(2);
+                        tree.fit(x, y);
+                        expect(close(tree.featureImportances()[0], 1), "tree importance");
+                        RandomForest forest = new RandomForest().setMaxFeatures(RandomForest.MaxFeatures.LOG2)
+                                        .setMinSamplesLeaf(1);
+                        forest.fit(x, y);
+                        expect(forest.featureImportances()[0] > 0.9, "forest importance");
+                });
+
+                check("NaiveBayes smoothing and priors", () -> {
+                        NaiveBayes model = new NaiveBayes().setVarSmoothing(0.1)
+                                        .setClassPriors(Map.of(0, 0.5, 1, 0.3, 2, 0.2));
+                        model.fit(X, Y);
+                        double accuracy = model.evaluate(X, Y, new String[] { "accuracy" }).get("accuracy");
+                        expect(accuracy > 0.9, "accuracy " + accuracy);
+                });
+
+                check("GridSearch picks the best setting and applies it", () -> {
+                        var result = GridSearch.of(KNN::new)
+                                        .param("k", List.of(8, 1), KNN::setK) // 8 is too many neighbours here
+                                        .param("weights", List.of(KNN.Weights.values()), KNN::setWeights)
+                                        .scaleWith(ZScoreScaler::new)
+                                        .run(X, Y, 3, "accuracy");
+                        expect(result.trials().size() == 4, "expected 4 combinations");
+                        expect(result.score() > 0.9, "score " + result.score());
+                        expect(result.model().predict(result.scaler().transform(X[0])) == Y[0], "prediction");
+                });
+
+                check("KNNRegressor and SVR, save/load", () -> {
+                        double[][] x = { { 1 }, { 2 }, { 3 }, { 4 }, { 5 } };
+                        double[] y = { 2, 4, 6, 8, 10 };
+                        KNNRegressor knn = new KNNRegressor().setK(2);
+                        knn.fit(x, y);
+                        expect(close(knn.predict(new double[] { 2.4 }), 5), "mean of two neighbours");
+                        SVR svr = new SVR().setKernel("linear").setC(100).setEpsilon(0.01);
+                        svr.fit(x, y);
+                        expect(Math.abs(svr.predict(new double[] { 6 }) - 12) < 0.1, "line");
+                        String file = dir.resolve("svr.model").toString();
+                        svr.save(file);
+                        SVR loaded = new SVR();
+                        loaded.load(file);
+                        expect(loaded.predict(x[0]) == svr.predict(x[0]), "reload differs");
+                });
+
+                check("LinearRegression ridge, lasso, elastic net", () -> {
+                        double[][] x = { { 1, 1 }, { 2, -1 }, { 3, -1 }, { 4, 1 } };
+                        double[] y = { 2, 4, 6, 8 }; // depends on the first column only
+                        LinearRegression lasso = new LinearRegression().setLasso(0.1);
+                        lasso.fit(x, y);
+                        expect(lasso.getCoefficients()[2] == 0, "lasso keeps a useless column");
+                        LinearRegression ridge = new LinearRegression().setRidge(1);
+                        ridge.fit(x, y);
+                        expect(ridge.getCoefficients()[1] < 2, "ridge did not shrink");
+                        LinearRegression mixed = new LinearRegression().setElasticNet(0.1, 0.5);
+                        mixed.fit(x, y);
+                        expect(Math.abs(mixed.predict(new double[] { 2.5, 0 }) - 5) < 0.2, "elastic net");
+                });
         }
 
         private static void checkBoostingAndPca(Path dir) {

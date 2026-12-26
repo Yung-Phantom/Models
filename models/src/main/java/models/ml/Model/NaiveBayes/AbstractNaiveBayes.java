@@ -228,6 +228,40 @@ public class AbstractNaiveBayes {
         return best;
     }
 
+    /**
+     * Applies settings after training: {@code smoothing} times the largest column variance is added
+     * to every Gaussian variance, and {@code priors} (class to probability) replace the class shares.
+     */
+    public void tune(double smoothing, Map<Integer, Double> priors) {
+        if (smoothing > 0 && !variances.isEmpty()) {
+            double largest = 0;
+            for (int j = 0; j < numFeatures; j++) {
+                double sum = 0;
+                double squares = 0;
+                for (double[] row : dataset) {
+                    sum += row[j];
+                    squares += row[j] * row[j];
+                }
+                double mean = sum / dataset.length;
+                largest = Math.max(largest, squares / dataset.length - mean * mean);
+            }
+            for (double[] variance : variances.values()) {
+                for (int j = 0; j < numFeatures; j++) {
+                    variance[j] += smoothing * largest;
+                }
+            }
+        }
+        if (priors != null) {
+            for (int i = 0; i < classes.length; i++) {
+                Double prior = priors.get(classes[i]);
+                if (prior == null)
+                    throw new IllegalArgumentException("No prior given for class " + classes[i]);
+                logPriors[i] = Math.log(prior);
+            }
+        }
+        gaussianConstant = null;
+    }
+
     public Map<Integer, Double> computeProbabilities(double[] x) {
         if (sparse)
             throw new IllegalStateException("Dense query in sparse model.");

@@ -1,5 +1,7 @@
 package models.ml.Model.LogisticRegression;
 
+import models.ml.Model.FitOptions;
+
 import java.util.*;
 
 public class AbstractLogisticRegression {
@@ -22,6 +24,8 @@ public class AbstractLogisticRegression {
      * Gradient descent: adds lambda * w_j / n to gradient of each non-bias weight.
      */
     public double lambda;
+    private final FitOptions options = FitOptions.current();
+    private double[] rowWeights;
 
     public double[] weights;
     public double[][] multiWeights;
@@ -154,6 +158,9 @@ public class AbstractLogisticRegression {
 
     private void fit() {
         validateLabels();
+        rowWeights = options.rowWeights(trainingLabels);
+        if (options.weighted() && (method.equals("ordinal") || method.equals("o")))
+            throw new IllegalArgumentException("Class weights are not supported for ordinal regression");
         switch (method) {
             case "binary":
             case "b":
@@ -238,7 +245,7 @@ public class AbstractLogisticRegression {
             double largest = 0;
             for (double g : gradient)
                 largest = Math.max(largest, Math.abs(g));
-            if (largest < 1e-4)
+            if (largest < options.tolerance(1e-4))
                 break;
 
             // Two-loop recursion: approximate Newton direction from recent gradient changes
@@ -338,9 +345,9 @@ public class AbstractLogisticRegression {
             for (int c = 0; c < numClasses; c++)
                 sum += Math.exp(scores[c] - max);
             int label = (int) trainingLabels[i];
-            loss += Math.log(sum) + max - scores[label];
+            loss += rowWeights[i] * (Math.log(sum) + max - scores[label]);
             for (int c = 0; c < numClasses; c++) {
-                double error = (Math.exp(scores[c] - max) / sum - (c == label ? 1 : 0)) / numSamples;
+                double error = rowWeights[i] * (Math.exp(scores[c] - max) / sum - (c == label ? 1 : 0)) / numSamples;
                 gradient[c * width] += error;
                 double[] x = value[i];
                 int offset = c * width + 1;
