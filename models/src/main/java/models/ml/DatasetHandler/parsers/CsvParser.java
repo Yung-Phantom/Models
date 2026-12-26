@@ -37,6 +37,7 @@ public final class CsvParser {
         try (BufferedReader reader = Files.newBufferedReader(Paths.get(path), StandardCharsets.UTF_8)) {
             String line;
             boolean first = true;
+            int quoteCount = 0;
             while ((line = reader.readLine()) != null) {
                 // Excel and many editors prepend a byte-order mark to UTF-8 files
                 if (first && line.startsWith("\uFEFF")) {
@@ -48,20 +49,15 @@ public final class CsvParser {
                 }
                 lineBuilder.append(line);
 
-                int quoteCount = 0;
-                for (int i = 0; i < lineBuilder.length(); i++) {
-                    if (lineBuilder.charAt(i) == '"') {
-                        if (i + 1 < lineBuilder.length() && lineBuilder.charAt(i + 1) == '"') {
-                            i++;
-                        } else {
-                            quoteCount++;
-                        }
-                    }
+                // Only the new line is scanned; parity carries over from earlier lines of the same record
+                for (int i = line.indexOf('"'); i >= 0; i = line.indexOf('"', i + 1)) {
+                    quoteCount++;
                 }
 
                 if (quoteCount % 2 == 0) {
                     String fullLine = lineBuilder.toString();
                     lineBuilder.setLength(0);
+                    quoteCount = 0;
 
                     if (fullLine.trim().isEmpty()) {
                         continue;
@@ -118,11 +114,23 @@ public final class CsvParser {
      */
     public static String[] splitCsvLine(String line, Character delimiter) {
         List<String> tokens = new ArrayList<>();
+        char separator = delimiter;
+        if (line.indexOf('"') < 0) {
+            // No quotes: cut at each delimiter without copying character by character
+            int start = 0;
+            for (int at = line.indexOf(separator); at >= 0; at = line.indexOf(separator, start)) {
+                tokens.add(line.substring(start, at).trim());
+                start = at + 1;
+            }
+            tokens.add(line.substring(start).trim());
+            return tokens.toArray(new String[0]);
+        }
+
         StringBuilder current = new StringBuilder();
         boolean inQuotes = false;
 
         for (int i = 0; i < line.length(); i++) {
-            Character c = line.charAt(i);
+            char c = line.charAt(i);
 
             if (c == '"') {
                 if (inQuotes && i + 1 < line.length() && line.charAt(i + 1) == '"') {
@@ -131,7 +139,7 @@ public final class CsvParser {
                 } else {
                     inQuotes = !inQuotes;
                 }
-            } else if (c == delimiter && !inQuotes) {
+            } else if (c == separator && !inQuotes) {
                 tokens.add(current.toString().trim());
                 current.setLength(0);
             } else {
@@ -164,10 +172,12 @@ public final class CsvParser {
         boolean inQuotes = false;
         int count = 0;
 
-        for (Character c : s.toCharArray()) {
+        char separator = delim;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
             if (c == '"')
                 inQuotes = !inQuotes;
-            else if (c == delim && !inQuotes)
+            else if (c == separator && !inQuotes)
                 count++;
         }
         return count;

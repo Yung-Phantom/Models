@@ -16,6 +16,9 @@ public final class JsonParser {
 
     private final BufferedReader reader;
     private int ch;
+    private final char[] buffer = new char[8192];
+    private int next = 0;
+    private int limit = 0;
     private long position = 0;
 
     /**
@@ -304,7 +307,12 @@ public final class JsonParser {
     }
 
     private void nextChar() throws IOException {
-        ch = reader.read();
+        if (next == limit) {
+            // Refill in blocks: one read() call per character costs a lock every time
+            limit = Math.max(0, reader.read(buffer));
+            next = 0;
+        }
+        ch = limit == 0 ? -1 : buffer[next++];
         position++;
     }
 

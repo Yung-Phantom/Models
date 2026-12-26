@@ -36,13 +36,14 @@ public class TFIDF {
 
     public List<Map<Integer, Double>> transformSparse(List<String> corpus) {
         List<Map<Integer, Double>> tfMaps = new ArrayList<>();
+        Map<String, Integer> vocabulary = abstractTFIDF.getVocabulary();
 
         for (String doc : corpus) {
             List<String> tokens = tokenizer != null ? tokenizer.apply(doc) : defaultTokenize(doc);
             Map<Integer, Integer> tf = new HashMap<>();
 
             for (String token : tokens) {
-                Integer idx = abstractTFIDF.getVocabulary().get(token);
+                Integer idx = vocabulary.get(token);
                 if (idx != null)
                     tf.put(idx, tf.getOrDefault(idx, 0) + 1);
             }
@@ -103,10 +104,11 @@ public class TFIDF {
         }
     }
 
+    private static final Pattern WORD = Pattern.compile("\\b\\w+\\b");
+
     private List<String> defaultTokenize(String doc) {
         List<String> tokens = new ArrayList<>();
-        Pattern pattern = Pattern.compile("\\b\\w+\\b");
-        Matcher matcher = pattern.matcher(doc.toLowerCase());
+        Matcher matcher = WORD.matcher(doc.toLowerCase());
         while (matcher.find()) {
             tokens.add(matcher.group());
         }
