@@ -17,7 +17,9 @@ import java.util.Map;
  * @author Justice
  * @version 1.1
  */
-public class AbstractSVM {
+public class AbstractSVM implements java.io.Serializable {
+    private static final long serialVersionUID = 1L;
+
 
     /**
      * Maximum number of samples allowed for kernel SVM (SVC method).

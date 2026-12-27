@@ -528,6 +528,8 @@ public class NaiveBayes extends Model {
             oos.writeObject(this.testLabels);
             oos.writeObject(this.varSmoothing);
             oos.writeObject(this.classPriors);
+            oos.writeObject(this.nb); // trained weights: load() need not retrain
+
         } catch (IOException e) {
             throw new RuntimeException("Error saving Naive Bayes model: " + e.getMessage(), e);
         }
@@ -560,7 +562,17 @@ public class NaiveBayes extends Model {
                 this.classPriors = null;
             }
 
-            refresh();
+            Object trained;
+            try {
+                trained = ois.readObject();
+            } catch (java.io.EOFException olderFile) {
+                trained = null; // saved before weights were stored
+            }
+            if (trained != null) {
+                this.nb = (AbstractNaiveBayes) trained;
+            } else {
+                refresh();
+            }
         } catch (IOException | ClassNotFoundException e) {
             throw new RuntimeException("Error loading Naive Bayes model: " + e.getMessage(), e);
         }

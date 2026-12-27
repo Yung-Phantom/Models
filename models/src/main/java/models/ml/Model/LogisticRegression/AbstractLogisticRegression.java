@@ -4,7 +4,9 @@ import models.ml.Model.FitOptions;
 
 import java.util.*;
 
-public class AbstractLogisticRegression {
+public class AbstractLogisticRegression implements java.io.Serializable {
+    private static final long serialVersionUID = 1L;
+
     public double[][] dataset;
     public List<Map<Integer, Double>> sparseDataset;
     public double[] trainingLabels;

@@ -2,7 +2,9 @@ package models.ml.Model.NaiveBayes;
 
 import java.util.*;
 
-public class AbstractNaiveBayes {
+public class AbstractNaiveBayes implements java.io.Serializable {
+    private static final long serialVersionUID = 1L;
+
     public double[][] dataset;
     public List<Map<Integer, Double>> sparseDataset;
     private double[] labels;

@@ -652,6 +652,8 @@ public class LogisticRegression extends Model {
             oos.writeObject(this.trainingLabels);
             oos.writeObject(this.testLabels);
             oos.writeObject(this.options);
+            oos.writeObject(this.lr); // trained weights: load() need not retrain
+
         } catch (IOException e) {
             throw new RuntimeException("Error saving Logistic Regression model: " + e.getMessage(), e);
         }
@@ -684,7 +686,17 @@ public class LogisticRegression extends Model {
                 this.options = FitOptions.DEFAULTS;
             }
 
-            refresh();
+            Object trained;
+            try {
+                trained = ois.readObject();
+            } catch (java.io.EOFException olderFile) {
+                trained = null; // saved before weights were stored
+            }
+            if (trained != null) {
+                this.lr = (AbstractLogisticRegression) trained;
+            } else {
+                refresh();
+            }
         } catch (IOException | ClassNotFoundException e) {
             throw new RuntimeException("Error loading Logistic Regression model: " + e.getMessage(), e);
         }

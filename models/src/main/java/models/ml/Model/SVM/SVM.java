@@ -601,6 +601,8 @@ public class SVM extends Model {
             oos.writeObject(this.coef0);
             oos.writeObject(this.options);
             oos.writeObject(this.gammaScale);
+            oos.writeObject(this.svm); // trained weights: load() need not retrain
+
         } catch (IOException e) {
             throw new RuntimeException("Error saving SVM model: " + e.getMessage(), e);
         }
@@ -642,7 +644,17 @@ public class SVM extends Model {
             }
 
             // Rebuild the SVM
-            refresh();
+            Object trained;
+            try {
+                trained = ois.readObject();
+            } catch (java.io.EOFException olderFile) {
+                trained = null; // saved before weights were stored
+            }
+            if (trained != null) {
+                this.svm = (AbstractSVM) trained;
+            } else {
+                refresh();
+            }
         } catch (IOException | ClassNotFoundException e) {
             throw new RuntimeException("Error loading SVM model: " + e.getMessage(), e);
         }
