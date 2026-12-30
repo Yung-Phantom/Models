@@ -30,7 +30,7 @@ import java.util.*;
  */
 public final class AudioDatasetLoader {
 
-    private static final Set<String> SUPPORTED_EXTENSIONS = Set.of("wav");
+    private static final Set<String> SUPPORTED_EXTENSIONS = Set.of("wav", "flac", "mp3");
 
     private AudioDatasetLoader() {}
 

@@ -29,6 +29,19 @@ public final class AudioDecoder {
      *         not a WAV file, or uses an unsupported encoding
      */
     public static AudioData decode(Path file) {
+        // FLAC and MP3 have their own decoders; everything else is handled as WAV below
+        if (file != null && Files.isRegularFile(file)) {
+            String name = file.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+            if (name.endsWith(".flac") || name.endsWith(".mp3")) {
+                byte[] data;
+                try {
+                    data = Files.readAllBytes(file);
+                } catch (IOException e) {
+                    throw new IllegalArgumentException("failed to read audio file: " + file, e);
+                }
+                return name.endsWith(".flac") ? FlacDecoder.decode(data) : Mp3Decoder.decode(data);
+            }
+        }
         if (file == null) {
             throw new IllegalArgumentException("file path cannot be null");
         }
